@@ -2860,7 +2860,7 @@
 
         document.addEventListener('DOMContentLoaded', () => {
             fetchTeacherLiveNotifications();
-            setInterval(fetchTeacherLiveNotifications, 5000);
+            setInterval(fetchTeacherLiveNotifications, 15000);
             window.addEventListener('focus', fetchTeacherLiveNotifications);
             document.addEventListener('visibilitychange', () => {
                 if (!document.hidden) fetchTeacherLiveNotifications();

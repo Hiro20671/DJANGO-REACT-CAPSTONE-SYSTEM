@@ -419,48 +419,74 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
     morning_ids = {c.id for c in morning_kids}
     afternoon_ids = {c.id for c in afternoon_kids}
 
-    att_records = list(AttendanceRecord.objects.filter(child__in=children).order_by('date'))
+    att_records = list(AttendanceRecord.objects.filter(child__in=children).order_by('date').values_list('child_id', 'date', 'status'))
     total_att_records = len(att_records)
 
-    pres_count = sum(1 for r in att_records if (r.status or '').lower() == 'present')
-    abs_count = sum(1 for r in att_records if (r.status or '').lower() == 'absent')
-    late_count = sum(1 for r in att_records if (r.status or '').lower() == 'late')
+    pres_count = 0
+    abs_count = 0
+    late_count = 0
+    m_tot = m_pres = m_abs = m_late = 0
+    a_tot = a_pres = a_abs = a_late = 0
+    att_by_child = {}
+    att_by_month = {}
+
+    for cid, r_date, r_status in att_records:
+        st_low = (r_status or '').lower()
+        is_p = st_low == 'present'
+        is_a = st_low == 'absent'
+        is_l = st_low == 'late'
+        if is_p:
+            pres_count += 1
+        elif is_a:
+            abs_count += 1
+        elif is_l:
+            late_count += 1
+
+        att_by_child.setdefault(cid, []).append(st_low)
+
+        is_m = cid in morning_ids
+        is_af = cid in afternoon_ids
+        if is_m:
+            m_tot += 1
+            if is_p: m_pres += 1
+            elif is_a: m_abs += 1
+            elif is_l: m_late += 1
+        elif is_af:
+            a_tot += 1
+            if is_p: a_pres += 1
+            elif is_a: a_abs += 1
+            elif is_l: a_late += 1
+
+        if r_date:
+            mk = (r_date.year, r_date.month)
+            mb = att_by_month.get(mk)
+            if mb is None:
+                mb = [0, 0, 0, 0, 0, 0, r_date]  # [all_t, all_p, m_t, m_p, a_t, a_p, sample_date]
+                att_by_month[mk] = mb
+            mb[0] += 1
+            if is_p: mb[1] += 1
+            if is_m:
+                mb[2] += 1
+                if is_p: mb[3] += 1
+            elif is_af:
+                mb[4] += 1
+                if is_p: mb[5] += 1
 
     overall_att_rate = round((pres_count / total_att_records * 100), 1) if total_att_records > 0 else 0.0
-
-    # Morning vs Afternoon breakdown
-    m_records = [r for r in att_records if r.child_id in morning_ids]
-    m_pres = sum(1 for r in m_records if (r.status or '').lower() == 'present')
-    m_abs = sum(1 for r in m_records if (r.status or '').lower() == 'absent')
-    m_late = sum(1 for r in m_records if (r.status or '').lower() == 'late')
-    m_att_rate = round((m_pres / len(m_records) * 100), 1) if m_records else 0.0
-
-    a_records = [r for r in att_records if r.child_id in afternoon_ids]
-    a_pres = sum(1 for r in a_records if (r.status or '').lower() == 'present')
-    a_abs = sum(1 for r in a_records if (r.status or '').lower() == 'absent')
-    a_late = sum(1 for r in a_records if (r.status or '').lower() == 'late')
-    a_att_rate = round((a_pres / len(a_records) * 100), 1) if a_records else 0.0
+    m_att_rate = round((m_pres / m_tot * 100), 1) if m_tot else 0.0
+    a_att_rate = round((a_pres / a_tot * 100), 1) if a_tot else 0.0
+    m_records = [None] * m_tot
+    a_records = [None] * a_tot
 
     # Real Monthly Attendance Trajectory grouped by true calendar months across the entire school year
-    distinct_dates = sorted({r.date for r in att_records if r.date})
     weekly_trend = []
-    if distinct_dates:
-        month_buckets = {}
-        for d in distinct_dates:
-            month_buckets.setdefault((d.year, d.month), []).append(d)
-        for yr, mo in sorted(month_buckets.keys()):
-            bucket_dates = set(month_buckets[(yr, mo)])
-            b_recs = [r for r in att_records if r.date in bucket_dates]
-            bm_recs = [r for r in b_recs if r.child_id in morning_ids]
-            ba_recs = [r for r in b_recs if r.child_id in afternoon_ids]
-
-            w_m = round(sum(1 for r in bm_recs if (r.status or '').lower() == 'present') / len(bm_recs) * 100, 1) if bm_recs else m_att_rate
-            w_a = round(sum(1 for r in ba_recs if (r.status or '').lower() == 'present') / len(ba_recs) * 100, 1) if ba_recs else a_att_rate
-            w_all = round(sum(1 for r in b_recs if (r.status or '').lower() == 'present') / len(b_recs) * 100, 1) if b_recs else overall_att_rate
-
-            sample_d = min(bucket_dates)
+    if att_by_month:
+        for yr, mo in sorted(att_by_month.keys()):
+            all_t, all_p, bm_t, bm_p, ba_t, ba_p, sample_d = att_by_month[(yr, mo)]
+            w_m = round(bm_p / bm_t * 100, 1) if bm_t else m_att_rate
+            w_a = round(ba_p / ba_t * 100, 1) if ba_t else a_att_rate
+            w_all = round(all_p / all_t * 100, 1) if all_t else overall_att_rate
             month_label = sample_d.strftime('%b %Y')
-
             weekly_trend.append({
                 'week': month_label,
                 'label': month_label,
@@ -484,18 +510,18 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
     afternoon_students_att = []
 
     for c in children:
-        c_recs = [r for r in att_records if r.child_id == c.id]
+        c_recs = att_by_child.get(c.id, [])
         c_tot = len(c_recs)
-        c_pres = sum(1 for r in c_recs if (r.status or '').lower() == 'present')
-        c_abs = sum(1 for r in c_recs if (r.status or '').lower() == 'absent')
-        c_late = sum(1 for r in c_recs if (r.status or '').lower() == 'late')
+        c_pres = sum(1 for st in c_recs if st == 'present')
+        c_abs = sum(1 for st in c_recs if st == 'absent')
+        c_late = sum(1 for st in c_recs if st == 'late')
         c_rate = round((c_pres / c_tot * 100), 1) if c_tot > 0 else 0.0
 
         mid = max(1, c_tot // 2)
         early_recs = c_recs[:mid]
         recent_recs = c_recs[mid:] if c_tot > 1 else c_recs
-        early_att_rate = round(sum(1 for r in early_recs if (r.status or '').lower() == 'present') / len(early_recs) * 100, 1) if early_recs else c_rate
-        recent_att_rate = round(sum(1 for r in recent_recs if (r.status or '').lower() == 'present') / len(recent_recs) * 100, 1) if recent_recs else c_rate
+        early_att_rate = round(sum(1 for st in early_recs if st == 'present') / len(early_recs) * 100, 1) if early_recs else c_rate
+        recent_att_rate = round(sum(1 for st in recent_recs if st == 'present') / len(recent_recs) * 100, 1) if recent_recs else c_rate
 
         stat_obj = {
             'id': c.id,
@@ -584,10 +610,19 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
 
     NON_ALLERGY_VALS = {'none', 'none reported', 'no', 'n/a', 'na', 'wala', 'no known allergies', ''}
 
+    nut_by_child = {}
+    for r in nut_records:
+        nut_by_child.setdefault(r.child_id, []).append(r)
+
+    bmi_by_child = {}
+    for b in bmi_records:
+        if b.child_id not in bmi_by_child:
+            bmi_by_child[b.child_id] = b
+
     child_nut_stats = {}
     for c in children:
-        c_nuts = [r for r in nut_records if r.child_id == c.id]
-        c_bmi = next((b for b in bmi_records if b.child_id == c.id), None)
+        c_nuts = nut_by_child.get(c.id, [])
+        c_bmi = bmi_by_child.get(c.id)
 
         c_bmi_status = 'Normal'
         if c_bmi and c_bmi.status:
@@ -663,19 +698,36 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
     assessments = list(assessments_qs)
     assessment_ids = {a.id for a in assessments}
 
-    scores = list(
+    score_rows = list(
         ECCDMilestoneScore.objects.filter(assessment_id__in=assessment_ids)
-        .select_related('milestone__domain', 'assessment')
+        .values_list('assessment_id', 'assessment__child_id', 'assessment__assessment_period', 'milestone__domain_id', 'milestone__domain__name', 'teacher_score')
     )
 
-    # Calculate true mastery per domain:
-    # Any checked/demonstrated milestone (teacher_score >= 1) = 1.0 credit, Score 0 = 0 credit
+    # Pre-bucket score tuples in a single O(N) pass (eliminates 2M+ O(N^2) iterations)
+    scores_by_domain = {}
+    scores_by_period = {'1st': [0, 0], '2nd': [0, 0], '3rd': [0, 0]}
+    scores_by_child_period = {}
+
+    for a_id, cid, a_period, dom_id, dom_name, t_score in score_rows:
+        is_chk = 1 if (t_score is not None and t_score >= 1) else 0
+        is_unobs = 1 if t_score == 0 else 0
+        ds = scores_by_domain.get(dom_id)
+        if ds is None:
+            scores_by_domain[dom_id] = [1, is_chk, is_unobs]
+        else:
+            ds[0] += 1
+            ds[1] += is_chk
+            ds[2] += is_unobs
+
+        p_pref = (a_period or '')[:3]
+        if p_pref in scores_by_period:
+            scores_by_period[p_pref][0] += 1
+            scores_by_period[p_pref][1] += is_chk
+            scores_by_child_period.setdefault(cid, {'1st': [], '2nd': [], '3rd': []})[p_pref].append((is_chk, dom_name or ''))
+
     domain_breakdown = []
     for d in domains:
-        d_scores = [s for s in scores if s.milestone.domain_id == d.id]
-        d_tot = len(d_scores)
-        d_checked = sum(1 for s in d_scores if s.teacher_score is not None and s.teacher_score >= 1)
-        d_unobs = sum(1 for s in d_scores if s.teacher_score == 0)
+        d_tot, d_checked, d_unobs = scores_by_domain.get(d.id, [0, 0, 0])
         d_rate = round((d_checked / d_tot * 100), 1) if d_tot > 0 else 0.0
         domain_breakdown.append({
             'id': d.id,
@@ -694,37 +746,39 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
     # Assessment Period Progression (1st, 2nd, 3rd) — only include periods with actual scored assessments
     period_stats = []
     for p_label, p_title in [('1st', '1st Assessment (Baseline)'), ('2nd', '2nd Assessment (Mid-Year)'), ('3rd', '3rd Assessment (Year-End)')]:
-        p_ass_ids = {a.id for a in assessments if (a.assessment_period or '').startswith(p_label)}
-        p_scores = [s for s in scores if s.assessment_id in p_ass_ids]
-        p_tot = len(p_scores)
+        p_tot, p_checked = scores_by_period[p_label]
         if p_tot > 0:
-            p_checked = sum(1 for s in p_scores if s.teacher_score is not None and s.teacher_score >= 1)
+            p_ass_cnt = sum(1 for a in assessments if (a.assessment_period or '').startswith(p_label))
             p_rate = round((p_checked / p_tot * 100), 1)
             period_stats.append({
                 'period': p_title,
                 'short_name': f"{p_label} Period",
                 'average_score': p_rate,
-                'assessments_count': len(p_ass_ids),
+                'assessments_count': p_ass_cnt,
                 'status': 'Completed'
             })
+
+    act_by_child = {}
+    for a in act_completions:
+        act_by_child.setdefault(a.child_id, []).append(a.completed)
 
     # Per-child learning & ECCD mastery map
     child_learn_stats = {}
     for c in children:
-        c_acts = [a for a in act_completions if a.child_id == c.id]
+        c_acts = act_by_child.get(c.id, [])
         c_act_tot = len(c_acts)
-        c_act_done = sum(1 for a in c_acts if a.completed)
+        c_act_done = sum(1 for done in c_acts if done)
         c_act_rate = round((c_act_done / c_act_tot * 100), 1) if c_act_tot > 0 else 80.0
 
-        c_scores = [s for s in scores if s.assessment.child_id == c.id]
-        c_p1 = [s for s in c_scores if (s.assessment.assessment_period or '').startswith('1st')]
-        c_p2 = [s for s in c_scores if (s.assessment.assessment_period or '').startswith('2nd')]
-        c_p3 = [s for s in c_scores if (s.assessment.assessment_period or '').startswith('3rd')]
+        c_periods = scores_by_child_period.get(c.id, {'1st': [], '2nd': [], '3rd': []})
+        c_p1 = c_periods['1st']
+        c_p2 = c_periods['2nd']
+        c_p3 = c_periods['3rd']
 
         def calc_mastery(sc_list):
             if not sc_list:
                 return None
-            pts = sum(1.0 if (s.teacher_score is not None and s.teacher_score >= 1) else 0.0 for s in sc_list)
+            pts = sum(x[0] for x in sc_list)
             return round((pts / len(sc_list) * 100), 1)
 
         p1_rate = calc_mastery(c_p1)
@@ -737,11 +791,11 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
         baseline_eccd_rate = p1_rate if p1_rate is not None else c_eccd_rate
 
         # Social-Emotional domain rate (Pillar 4: Behavioral & Social Tracking)
-        c_soc_scores = [s for s in latest_scores if 'social' in (s.milestone.domain.name or '').lower()]
+        c_soc_scores = [x for x in latest_scores if 'social' in x[1].lower()]
         c_soc_rate = calc_mastery(c_soc_scores) if c_soc_scores else c_eccd_rate
 
         # Cognitive domain rate
-        c_cog_scores = [s for s in latest_scores if 'cognitive' in (s.milestone.domain.name or '').lower()]
+        c_cog_scores = [x for x in latest_scores if 'cognitive' in x[1].lower()]
         c_cog_rate = calc_mastery(c_cog_scores) if c_cog_scores else c_eccd_rate
 
         # Combined Learning Pillar score (70% ECCD Mastery + 30% Classroom Task Completion)

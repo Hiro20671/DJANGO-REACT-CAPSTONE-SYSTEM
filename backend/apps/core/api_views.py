@@ -285,6 +285,66 @@ class ChildViewSet(viewsets.ModelViewSet):
         else:
             serializer.save(school_year=active_year)
 
+    def list(self, request, *args, **kwargs):
+        from django.db.models import Count, Q
+        queryset = self.filter_queryset(self.get_queryset())
+        children = list(queryset)
+        child_ids = [c.id for c in children]
+
+        stats_map = {}
+        if child_ids:
+            # 1. Bulk attendance aggregation (1 query total instead of 2*N)
+            att_rows = (
+                AttendanceRecord.objects.filter(child_id__in=child_ids)
+                .values('child_id')
+                .annotate(
+                    total=Count('id'),
+                    present=Count('id', filter=Q(status__iexact='present')),
+                )
+            )
+            att_by_child = {r['child_id']: (r['total'], r['present']) for r in att_rows}
+
+            # 2. Bulk ECCD achieved milestones (2 queries total instead of 3*N)
+            total_possible = ECCDMilestone.objects.count()
+            mile_rows = (
+                ECCDMilestoneScore.objects.filter(
+                    assessment__child_id__in=child_ids,
+                    teacher_score=1,
+                )
+                .values('assessment__child_id')
+                .annotate(achieved=Count('milestone_id', distinct=True))
+            )
+            mile_by_child = {r['assessment__child_id']: r['achieved'] for r in mile_rows}
+
+            # 3. Bulk latest nutrition status (1 query total instead of N)
+            nut_by_child = {}
+            for row in (
+                NutritionRecord.objects.filter(child_id__in=child_ids)
+                .order_by('child_id', '-date', '-id')
+                .values('child_id', 'snack_status')
+            ):
+                cid = row['child_id']
+                if cid not in nut_by_child:
+                    nut_by_child[cid] = row['snack_status'] or 'No Data'
+
+            for c in children:
+                tot_att, pres_att = att_by_child.get(c.id, (0, 0))
+                att_pct = round((pres_att / tot_att) * 100) if tot_att > 0 else 0
+                achieved = mile_by_child.get(c.id, 0)
+                mile_pct = round((achieved / total_possible) * 100) if total_possible > 0 else 0
+                stats_map[c.id] = {
+                    'attendance': att_pct,
+                    'milestones': mile_pct,
+                    'milestones_achieved': achieved,
+                    'milestones_total': total_possible,
+                    'nutrition_status': nut_by_child.get(c.id, 'No Data'),
+                }
+
+        ctx = self.get_serializer_context()
+        ctx['child_stats_map'] = stats_map
+        serializer = self.get_serializer(children, many=True, context=ctx)
+        return Response(serializer.data)
+
     def get_queryset(self):
         profile = getattr(self.request.user, 'userprofile', None)
         if not profile:
@@ -292,9 +352,10 @@ class ChildViewSet(viewsets.ModelViewSet):
         
         shift_param = self.request.query_params.get('shift')
         school_year_id = self.request.query_params.get('school_year')
+        base_qs = Child.objects.select_related('school_year').prefetch_related('parents__user', 'bmi_records')
 
         if profile.is_teacher:
-            qs = Child.objects.all().order_by('-date_added')
+            qs = base_qs.order_by('-date_added')
             if shift_param and shift_param.strip() and shift_param.upper() != 'ALL':
                 qs = qs.filter(shift__iexact=shift_param.strip())
 
@@ -312,7 +373,7 @@ class ChildViewSet(viewsets.ModelViewSet):
             all_students = self.request.query_params.get('all_students') == 'true' or self.request.query_params.get('scope') == 'all'
             if all_students and school_year_id:
                 # Parents viewing historical archive directory of all pupils for that school year
-                qs = Child.objects.filter(school_year_id=school_year_id).exclude(enrollment_status__in=['Pending', 'Rejected']).order_by('last_name', 'first_name')
+                qs = base_qs.filter(school_year_id=school_year_id).exclude(enrollment_status__in=['Pending', 'Rejected']).order_by('last_name', 'first_name')
                 if shift_param and shift_param.strip() and shift_param.upper() != 'ALL':
                     qs = qs.filter(shift__iexact=shift_param.strip())
                 return qs
@@ -322,7 +383,7 @@ class ChildViewSet(viewsets.ModelViewSet):
             parent_q = Q(parents=profile)
             if parent_email:
                 parent_q |= Q(mother_email__iexact=parent_email) | Q(father_email__iexact=parent_email) | Q(other_guardian_email__iexact=parent_email) | Q(email__iexact=parent_email)
-            qs = Child.objects.filter(parent_q).distinct().order_by('-date_added')
+            qs = base_qs.filter(parent_q).distinct().order_by('-date_added')
             
             for c in qs:
                 if profile not in c.parents.all():
@@ -692,7 +753,7 @@ class EngagementRecordViewSet(viewsets.ModelViewSet):
 
 class ECCDDomainViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
-    queryset = ECCDDomain.objects.all().order_by('order')
+    queryset = ECCDDomain.objects.prefetch_related('milestones').order_by('order')
     serializer_class = ECCDDomainSerializer
 
 class ECCDMilestoneViewSet(viewsets.ModelViewSet):
@@ -742,7 +803,7 @@ class ECCDAssessmentViewSet(viewsets.ModelViewSet):
             if active_year:
                 qs = qs.filter(school_year_id=active_year.id)
             
-        return qs
+        return qs.prefetch_related('scores')
 
     @action(detail=False, methods=['post'])
     def bulk_finalize(self, request):

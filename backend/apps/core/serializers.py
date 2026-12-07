@@ -59,22 +59,26 @@ class ChildSerializer(serializers.ModelSerializer):
         return attrs
 
     def get_stats(self, obj):
-        # Attendance
+        # Fast O(1) lookup from bulk-precomputed context map (eliminates 970+ N+1 queries on /api/children/)
+        stats_map = self.context.get('child_stats_map')
+        if stats_map is not None and obj.id in stats_map:
+            return stats_map[obj.id]
+
+        # Fallback for single-object retrieve/create/update
         att_records = obj.attendance_records.all()
         total_att = att_records.count()
-        present = att_records.filter(status='present').count()
+        present = att_records.filter(status__iexact='present').count()
         att_pct = round((present / total_att) * 100) if total_att > 0 else 0
 
-        # Milestones (ECCD Tracker)
-        from .models import SchoolYear, ECCDMilestone, ECCDAssessment, ECCDMilestoneScore
+        from .models import SchoolYear, ECCDMilestone, ECCDMilestoneScore
         assessments = obj.eccd_assessments.all()
-        if obj.school_year:
-            assessments = assessments.filter(school_year=obj.school_year)
+        if obj.school_year_id:
+            assessments = assessments.filter(school_year_id=obj.school_year_id)
         else:
             active_year = SchoolYear.objects.filter(is_active=True).first()
             if active_year:
                 assessments = assessments.filter(school_year=active_year)
-            
+
         total_possible = ECCDMilestone.objects.count()
         achieved = 0
         if total_possible > 0:
@@ -86,10 +90,9 @@ class ChildSerializer(serializers.ModelSerializer):
         else:
             mile_pct = 0
 
-        # Nutrition
         n_recs = obj.nutrition_records.all()
-        if obj.school_year:
-            n_recs = n_recs.filter(school_year=obj.school_year)
+        if obj.school_year_id:
+            n_recs = n_recs.filter(school_year_id=obj.school_year_id)
         else:
             active_year = SchoolYear.objects.filter(is_active=True).first()
             if active_year:

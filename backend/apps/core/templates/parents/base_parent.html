@@ -2076,7 +2076,7 @@
 
         document.addEventListener('DOMContentLoaded', () => {
             fetchParentLiveNotifications();
-            setInterval(fetchParentLiveNotifications, 5000);
+            setInterval(fetchParentLiveNotifications, 15000);
             window.addEventListener('focus', fetchParentLiveNotifications);
             document.addEventListener('visibilitychange', () => {
                 if (!document.hidden) fetchParentLiveNotifications();
