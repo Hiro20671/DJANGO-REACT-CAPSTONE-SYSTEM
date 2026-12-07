@@ -1888,9 +1888,11 @@
         // --- REAL-TIME PARENT NOTIFICATIONS ENGINE ---
         window.parentNotificationsCache = [];
 
+        const _parentReadNotifsKey = 'bmv3_parent_read_notifs_{{ request.user.username|escapejs }}';
+
         function getReadParentNotifIds() {
             try {
-                return JSON.parse(localStorage.getItem('bmv3_parent_read_notifs') || '[]');
+                return JSON.parse(localStorage.getItem(_parentReadNotifsKey) || '[]');
             } catch (err) {
                 return [];
             }
@@ -1898,7 +1900,7 @@
 
         function setReadParentNotifIds(ids) {
             try {
-                localStorage.setItem('bmv3_parent_read_notifs', JSON.stringify(Array.from(new Set(ids))));
+                localStorage.setItem(_parentReadNotifsKey, JSON.stringify(Array.from(new Set(ids))));
             } catch (err) {}
         }
 
@@ -2048,10 +2050,9 @@
         }
 
         async function fetchParentLiveNotifications() {
-            const localNotifs = collectLocalParentNotifications();
             let apiNotifs = [];
             try {
-                const res = await fetch('/api/notifications/');
+                const res = await fetch('/api/notifications/', { cache: 'no-store' });
                 if (res.ok) {
                     const data = await res.json();
                     if (data && Array.isArray(data.notifications)) {
@@ -2060,40 +2061,17 @@
                 }
             } catch (e) {}
 
-            // Also check /api/engagement/ for recent Teacher messages & digests stored in backend DB
-            try {
-                const engRes = await fetch('/api/engagement/');
-                if (engRes.ok) {
-                    const engList = await engRes.json();
-                    if (Array.isArray(engList)) {
-                        engList.slice(0, 3).forEach(rec => {
-                            apiNotifs.unshift({
-                                id: `eng_db_${rec.id}`,
-                                type: 'digest',
-                                icon: 'fa-envelope-open-text',
-                                color: '#0284c7',
-                                title: `Teacher Update (${rec.interaction_type || 'Progress Log'})`,
-                                message: rec.notes || 'New classroom engagement note from teacher.',
-                                timestamp: rec.date || 'Recent',
-                                link: '/parent/engagement/'
-                            });
-                        });
-                    }
-                }
-            } catch (e) {}
-
-            // Merge & deduplicate by id
             const seen = new Set();
             const combined = [];
-            [...localNotifs, ...apiNotifs].forEach(n => {
+            apiNotifs.forEach(n => {
                 if (n && n.id && !seen.has(n.id)) {
                     seen.add(n.id);
                     combined.push(n);
                 }
             });
 
-            window.parentNotificationsCache = combined;
-            renderParentNotificationsUI(combined);
+            window.parentNotificationsCache = combined.slice(0, 25);
+            renderParentNotificationsUI(window.parentNotificationsCache);
         }
 
         document.addEventListener('DOMContentLoaded', () => {

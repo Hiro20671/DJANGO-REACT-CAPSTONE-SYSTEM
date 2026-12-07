@@ -778,6 +778,26 @@ function confirmSend() {
     });
     localStorage.setItem('bmv3_reports', JSON.stringify(reportsDB));
 
+    // Persist to real Django database so Parent gets live real-time notification on ANY browser/device
+    try {
+        const nowDt = new Date();
+        const ymd = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(nowDt.getDate()).padStart(2, '0')}`;
+        const csrfMatch = document.cookie.match(/csrftoken=([^;]+)/);
+        fetch('/api/engagement/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrfMatch ? decodeURIComponent(csrfMatch[1]) : ''
+            },
+            body: JSON.stringify({
+                child: Number(currentActionStudentId),
+                date: ymd,
+                behavior: 'Weekly Digest',
+                notes: `Weekly Performance Digest — Attendance: ${d_att} | Milestones: ${d_mile} | Nutrition: ${d_nut}. ${optionalNote || ''}`.trim()
+            })
+        });
+    } catch (e) { console.error(e); }
+
     // Also push to generic teacher history log
     let reportHistory = JSON.parse(localStorage.getItem('bmv3_report_history')) || [];
     let sentInfo = `Weekly Digest attached (${d_att}; ${d_nut}).`;
@@ -847,6 +867,30 @@ function sendAllReports() {
         });
     });
     localStorage.setItem('bmv3_reports', JSON.stringify(reportsDB));
+
+    // Persist batch digests to real Django database for real-time Parent Notification Bells
+    try {
+        const nowDt = new Date();
+        const ymd = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(nowDt.getDate()).padStart(2, '0')}`;
+        const csrfMatch = document.cookie.match(/csrftoken=([^;]+)/);
+        const batchItems = studentsMaster.map(st => {
+            const d = globalCompiledData[st.id] || {};
+            return {
+                child: Number(st.id),
+                date: ymd,
+                behavior: 'Weekly Digest',
+                notes: `Weekly Performance Report — Attendance: ${d.daysPresent || 0}/${d.totalDays || 0} days | Milestones: ${d.skillsAchieved || 0}/${d.totalSkills || 0} | Nutrition: ${d.nutStatus || 'Normal'}.`
+            };
+        });
+        fetch('/api/engagement/bulk_notify/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrfMatch ? decodeURIComponent(csrfMatch[1]) : ''
+            },
+            body: JSON.stringify({ items: batchItems })
+        });
+    } catch (e) { console.error(e); }
     
     // Auto add to generic teacher history
     let reportHistory = JSON.parse(localStorage.getItem('bmv3_report_history')) || [];
@@ -1354,6 +1398,27 @@ function sendBroadcastAnnouncement() {
 
     localStorage.setItem('bmv3_chat_messages', JSON.stringify(chatDB));
     localStorage.setItem('bmv3_reports', JSON.stringify(reportsDB));
+
+    // Persist urgent broadcast announcement to real Django database for all parents
+    try {
+        const ymd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const csrfMatch = document.cookie.match(/csrftoken=([^;]+)/);
+        const batchItems = studentsMaster.map(st => ({
+            child: Number(st.id),
+            date: ymd,
+            behavior: 'Urgent Broadcast',
+            notes: `URGENT ANNOUNCEMENT: ${text}`
+        }));
+        fetch('/api/engagement/bulk_notify/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrfMatch ? decodeURIComponent(csrfMatch[1]) : ''
+            },
+            body: JSON.stringify({ items: batchItems })
+        });
+    } catch (e) { console.error(e); }
+
     inputField.value = '';
 
     selectBroadcastThread();
@@ -1387,6 +1452,30 @@ function sendTeacherChatMessage() {
     });
 
     localStorage.setItem('bmv3_chat_messages', JSON.stringify(chatDB));
+
+    // Persist Teacher direct message to real Django database so Parent gets live bell notification
+    try {
+        const groups = groupStudentsByParent(studentsMaster);
+        const grp = groups[currentChatGroupKey];
+        if (grp && grp.students && grp.students.length > 0) {
+            const ymd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+            const csrfMatch = document.cookie.match(/csrftoken=([^;]+)/);
+            fetch('/api/engagement/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfMatch ? decodeURIComponent(csrfMatch[1]) : ''
+                },
+                body: JSON.stringify({
+                    child: Number(grp.students[0].id),
+                    date: ymd,
+                    behavior: 'Teacher Message',
+                    notes: text
+                })
+            });
+        }
+    } catch (e) { console.error(e); }
+
     inputField.value = '';
     
     selectParentThread(currentChatGroupKey);

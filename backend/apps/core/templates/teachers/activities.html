@@ -1096,7 +1096,8 @@
 
     // PRINT WEEKLY ACTIVITIES REPORT
     async function printWeeklyActivitiesReport() {
-        const curDate = new Date((document.getElementById('activityDate').value || new Date().toISOString().split('T')[0]) + 'T00:00:00');
+        const formatYMDLocal = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        const curDate = new Date((document.getElementById('activityDate').value || formatYMDLocal(new Date())) + 'T00:00:00');
         const dayOfWeek = curDate.getDay();
         const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
         const monDate = new Date(curDate);
@@ -1106,7 +1107,7 @@
         for (let i = 0; i < 5; i++) {
             const d = new Date(monDate);
             d.setDate(monDate.getDate() + i);
-            weekDays.push(d.toISOString().split('T')[0]);
+            weekDays.push(formatYMDLocal(d));
         }
 
         const weekData = {};
@@ -1189,8 +1190,8 @@
         </head>
         <body>
             <div class="report-header">
-                <h4>Republic of the Philippines &bull; City of Pasig &bull; Barangay Maybunga</h4>
-                <h2>BMV3 CHILD CARE MANAGEMENT SYSTEM</h2>
+                <h4>Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</h4>
+                <h2>BMV3 CHILD DEVELOPMENT CENTER</h2>
                 <h3>WEEKLY LEARNING & SUPPLEMENTARY FEEDING ACTIVITY REPORT</h3>
                 <div style="font-size:9pt; color:#475569; margin-top:3px;">
                     Week of <strong>${weekDays[0]}</strong> to <strong>${weekDays[4]}</strong> &bull; Active Cohort: <strong>${children.length || 81} Enrolled Pupils</strong>

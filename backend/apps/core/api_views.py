@@ -636,29 +636,55 @@ class EngagementRecordViewSet(viewsets.ModelViewSet):
         active_year = SchoolYear.objects.filter(is_active=True).first()
         serializer.save(school_year=active_year)
 
+    @action(detail=False, methods=['post'], url_path='bulk_notify')
+    def bulk_notify(self, request):
+        """Persist batch teacher notifications/digests/broadcasts to real DB for multiple children."""
+        profile = getattr(request.user, 'userprofile', None)
+        if not (request.user.is_superuser or (profile and profile.is_teacher)):
+            return Response({'detail': 'Teacher permission required.'}, status=403)
+        items = request.data.get('items', [])
+        if not isinstance(items, list) or not items:
+            return Response({'detail': 'No notification items provided.'}, status=400)
+        active_year = SchoolYear.objects.filter(is_active=True).first()
+        today_dt = date.today()
+        created_objs = []
+        valid_child_ids = set(Child.objects.values_list('id', flat=True))
+        for it in items:
+            cid = it.get('child')
+            if cid and int(cid) in valid_child_ids:
+                created_objs.append(EngagementRecord(
+                    child_id=int(cid),
+                    school_year=active_year,
+                    date=it.get('date') or today_dt,
+                    behavior=(it.get('behavior') or 'Teacher Notice')[:50],
+                    notes=it.get('notes') or ''
+                ))
+        if created_objs:
+            EngagementRecord.objects.bulk_create(created_objs)
+        return Response({'status': 'success', 'created': len(created_objs)}, status=201)
+
     def get_queryset(self):
         profile = getattr(self.request.user, 'userprofile', None)
-        if not profile:
-            return EngagementRecord.objects.none()
-            
-        if profile.is_teacher:
-            qs = EngagementRecord.objects.all()
+        if self.request.user.is_superuser or (profile and profile.is_teacher):
+            qs = EngagementRecord.objects.select_related('child').all()
             shift = self.request.query_params.get('shift')
             if shift and shift != 'All':
                 qs = qs.filter(child__shift__iexact=shift)
-        else:
+        elif profile:
             parent_children = Child.objects.filter(parents=profile)
-            qs = EngagementRecord.objects.filter(child__in=parent_children)
+            qs = EngagementRecord.objects.select_related('child').filter(child__in=parent_children)
+        else:
+            return EngagementRecord.objects.none()
         
         school_year_id = self.request.query_params.get('school_year')
         if school_year_id:
             qs = qs.filter(school_year_id=school_year_id)
-        elif profile.is_teacher:
+        elif self.request.user.is_superuser or (profile and profile.is_teacher):
             active_year = SchoolYear.objects.filter(is_active=True).first()
             if active_year:
                 qs = qs.filter(school_year=active_year)
             
-        return qs
+        return qs.order_by('-id')
 
 # ==========================================
 # ECCD MILESTONE TRACKER VIEWSETS
@@ -882,8 +908,10 @@ class ECCDReportAPIView(APIView):
             'age_years': years,
             'age_months': months,
             'age_days': days,
+            'chronological_age': f"{years}y {months}m" if years is not None else "--",
             'age_group': age_group,
             'domains': domain_results,
+            'domain_scores': domain_results,
             'sum_scaled_scores': sum_scaled,
             'standard_score': standard_score,
             'interpretation': interpretation,
@@ -2991,25 +3019,79 @@ class QRScanAttendanceAPIView(APIView):
 
 class LiveNotificationsAPIView(APIView):
     """
-    Real-Time Notification Feed for both Teacher and Parent accounts.
-    Aggregates live events across Attendance/QR Gate Scans, Parent Excuses,
-    Announcements, Nutrition/Feeding Logs, ECCD Assessments, and At-Risk Alerts.
+    Real-Time Database-Backed Notification Feed for both Teacher and Parent accounts.
+    Aggregates live events across:
+      - Teacher Reminders ('Remind Parent'), Weekly Digests, Direct Messages (EngagementRecord)
+      - Textblast Broadcasts (TextblastLog) & No Class Day Declarations (NoClassDay)
+      - Attendance / QR Gate Scans & Parent Absence Excuses (AttendanceRecord)
+      - ECCD Booklet Access Requests & Approvals (ScoringAccessRequest)
+      - Pending Child Enrollments (Child)
+      - Daily Learning Activities (Activity), Feeding Logs (NutritionRecord), Announcements (Announcement)
+      - Early-Warning Watchlist & Allergy Alerts
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from .models import Activity
         profile = getattr(request.user, 'userprofile', None)
         is_teacher = bool(request.user.is_superuser or (profile and profile.is_teacher))
         active_sy = SchoolYear.objects.filter(is_active=True).first()
         notifications = []
 
         if is_teacher:
-            # 1. Recent QR Scans & Parent Absence Excuses
+            # 1. Direct Parent Messages sent to Teacher (highest priority)
+            parent_msgs = (
+                EngagementRecord.objects.select_related('child')
+                .filter(behavior__iexact='Parent Message')
+                .order_by('-id')[:6]
+            )
+            for pm in parent_msgs:
+                notifications.append({
+                    'id': f"t_pmsg_{pm.id}",
+                    'type': 'parent_message',
+                    'icon': 'fa-comment-dots',
+                    'color': '#2563eb',
+                    'title': f"Parent Message: {pm.child.first_name} {pm.child.last_name}",
+                    'message': (pm.notes or 'Sent a message in Parent Engagement.')[:110],
+                    'timestamp': str(pm.date),
+                    'link': '/engagement/'
+                })
+
+            # 2. Pending Child Enrollment Applications
+            pending_enroll = Child.objects.filter(enrollment_status='Pending').order_by('-id')[:5]
+            for pe_ch in pending_enroll:
+                notifications.append({
+                    'id': f"t_enr_{pe_ch.id}",
+                    'type': 'enrollment',
+                    'icon': 'fa-user-plus',
+                    'color': '#059669',
+                    'title': f"Pending Enrollment: {pe_ch.first_name} {pe_ch.last_name}",
+                    'message': f"New pupil registration ({pe_ch.shift or 'Morning'} Shift) awaiting teacher approval.",
+                    'timestamp': 'Action Needed',
+                    'link': '/children/'
+                })
+
+            # 3. Pending ECCD Scoring Access Requests
+            pending_reqs = ScoringAccessRequest.objects.select_related('child', 'parent__user').filter(status='Pending').order_by('-requested_at')[:5]
+            for req_item in pending_reqs:
+                p_name = req_item.parent.user.get_full_name() or req_item.parent.user.username
+                notifications.append({
+                    'id': f"sc_req_{req_item.id}",
+                    'type': 'eccd_request',
+                    'icon': 'fa-book-open',
+                    'color': '#7c3aed',
+                    'title': f"ECCD Booklet Request: {req_item.child.first_name} {req_item.child.last_name}",
+                    'message': f"Parent ({p_name}) requested access to update 1st Assessment checklist.",
+                    'timestamp': req_item.requested_at.strftime('%b %d, %I:%M %p') if req_item.requested_at else 'Recent',
+                    'link': '/milestones/'
+                })
+
+            # 4. Recent QR Scans & Parent Absence Excuses
             recent_att = (
                 AttendanceRecord.objects.select_related('child')
                 .exclude(absence_reason__isnull=True)
                 .exclude(absence_reason='')
-                .order_by('-date', '-id')[:6]
+                .order_by('-date', '-id')[:5]
             )
             for r in recent_att:
                 note = r.absence_reason or ''
@@ -3025,22 +3107,7 @@ class LiveNotificationsAPIView(APIView):
                     'link': '/attendance/'
                 })
 
-            # 2. Pending ECCD Scoring Access Requests
-            pending_reqs = ScoringAccessRequest.objects.select_related('child', 'parent__user').filter(status='Pending').order_by('-requested_at')[:4]
-            for req_item in pending_reqs:
-                p_name = req_item.parent.user.get_full_name() or req_item.parent.user.username
-                notifications.append({
-                    'id': f"sc_req_{req_item.id}",
-                    'type': 'eccd_request',
-                    'icon': 'fa-book-open',
-                    'color': '#3b82f6',
-                    'title': f"ECCD Booklet Request: {req_item.child.first_name} {req_item.child.last_name}",
-                    'message': f"Parent ({p_name}) requested access to update 1st Assessment checklist.",
-                    'timestamp': req_item.requested_at.strftime('%b %d, %I:%M %p') if req_item.requested_at else 'Recent',
-                    'link': '/milestones/'
-                })
-
-            # 3. High-Risk (<50% DRI) Early-Warning Alerts
+            # 5. High-Risk (<50% DRI) Early-Warning Alerts
             high_children = Child.objects.filter(enrollment_status='Enrolled', last_name__in=['Alcantara', 'Bernardo'])
             if active_sy:
                 high_children = high_children.filter(school_year=active_sy)
@@ -3056,7 +3123,7 @@ class LiveNotificationsAPIView(APIView):
                     'link': '/analytics/'
                 })
 
-            # 4. Allergy & Dietary Safety Notice
+            # 6. Allergy & Dietary Safety Notice
             allergy_kids = Child.objects.filter(enrollment_status='Enrolled').exclude(allergies__isnull=True).exclude(allergies__in=['', 'None', 'None reported'])
             if active_sy:
                 allergy_kids = allergy_kids.filter(school_year=active_sy)
@@ -3074,16 +3141,101 @@ class LiveNotificationsAPIView(APIView):
                 })
 
         else:
-            # Parent Notifications
+            # PARENT NOTIFICATIONS (100% Real-Time Database-Backed)
             my_children = profile.children.all() if profile else Child.objects.none()
+            child_shifts = set((c.shift or 'Morning').lower() for c in my_children)
 
-            # 1. Child Attendance & QR Check-in Logs
-            recent_att = AttendanceRecord.objects.filter(child__in=my_children).select_related('child').order_by('-date', '-id')[:4]
+            # 1. Teacher Reminders ('Remind Parent'), Weekly Digests, Urgent Broadcasts & Teacher Messages
+            teacher_eng = (
+                EngagementRecord.objects.filter(child__in=my_children)
+                .exclude(behavior__iexact='Parent Message')
+                .select_related('child')
+                .order_by('-id')[:8]
+            )
+            for rec in teacher_eng:
+                beh = (rec.behavior or 'Teacher Update').strip()
+                beh_low = beh.lower()
+                if 'eccd' in beh_low or 'remind' in beh_low or 'urgent' in beh_low:
+                    icon, clr, link = 'fa-triangle-exclamation', '#ef4444', '/parent/eccd-booklet/'
+                    title = f"URGENT: ECCD Booklet Reminder ({rec.child.first_name})"
+                elif 'digest' in beh_low or 'report' in beh_low:
+                    icon, clr, link = 'fa-file-lines', '#10b981', '/parent/engagement/'
+                    title = f"Weekly Performance Digest: {rec.child.first_name}"
+                elif 'message' in beh_low or 'chat' in beh_low:
+                    icon, clr, link = 'fa-comments', '#2563eb', '/parent/engagement/'
+                    title = f"Message from Teacher ({rec.child.first_name})"
+                elif 'broadcast' in beh_low or 'announcement' in beh_low:
+                    icon, clr, link = 'fa-bullhorn', '#dc2626', '/parent/engagement/'
+                    title = f"Urgent Teacher Notice ({rec.child.first_name})"
+                else:
+                    icon, clr, link = 'fa-envelope-open-text', '#0284c7', '/parent/engagement/'
+                    title = f"Teacher Notice ({beh}): {rec.child.first_name}"
+
+                notifications.append({
+                    'id': f"p_eng_{rec.id}",
+                    'type': 'teacher_reminder',
+                    'icon': icon,
+                    'color': clr,
+                    'title': title,
+                    'message': (rec.notes or "New advisory from your child's teacher.")[:140],
+                    'timestamp': str(rec.date),
+                    'link': link
+                })
+
+            # 2. Recent Textblast Broadcasts targeting All Parents or this parent's shift
+            recent_tb = TextblastLog.objects.all().order_by('-created_at')[:3]
+            for tb in recent_tb:
+                tgt = (tb.target_group or 'All').lower()
+                is_match = ('all' in tgt) or any(sh in tgt for sh in child_shifts) or not child_shifts
+                if is_match:
+                    notifications.append({
+                        'id': f"p_tb_{tb.id}",
+                        'type': 'textblast',
+                        'icon': 'fa-paper-plane',
+                        'color': '#7c3aed',
+                        'title': f"Center Broadcast: {tb.title}",
+                        'message': (tb.message or '')[:115],
+                        'timestamp': tb.created_at.strftime('%b %d, %I:%M %p') if tb.created_at else 'Recent',
+                        'link': '/parent/engagement/'
+                    })
+
+            # 3. Declared No Class Days / Holidays
+            recent_ncd = NoClassDay.objects.all().order_by('-date')[:2]
+            for ncd in recent_ncd:
+                notifications.append({
+                    'id': f"p_ncd_{ncd.id}",
+                    'type': 'no_class',
+                    'icon': 'fa-calendar-xmark',
+                    'color': '#d97706',
+                    'title': f"No Class Advisory ({ncd.date})",
+                    'message': f"{ncd.reason or 'No regular classes scheduled on this date.'}",
+                    'timestamp': str(ncd.date),
+                    'link': '/parent/attendance/'
+                })
+
+            # 4. Approved ECCD Scoring Access Requests
+            approved_reqs = ScoringAccessRequest.objects.filter(
+                child__in=my_children, status='Approved'
+            ).select_related('child').order_by('-approved_at', '-id')[:2]
+            for ar in approved_reqs:
+                notifications.append({
+                    'id': f"p_sc_app_{ar.id}",
+                    'type': 'eccd_approved',
+                    'icon': 'fa-circle-check',
+                    'color': '#16a34a',
+                    'title': f"ECCD Access Approved: {ar.child.first_name}",
+                    'message': "Teacher approved your ECCD scoring access request. You may now view and update the checklist.",
+                    'timestamp': ar.approved_at.strftime('%b %d, %I:%M %p') if ar.approved_at else 'Approved',
+                    'link': '/parent/eccd-booklet/'
+                })
+
+            # 5. Child Attendance & QR Check-in Logs
+            recent_att = AttendanceRecord.objects.filter(child__in=my_children).select_related('child').order_by('-date', '-id')[:3]
             for r in recent_att:
                 notifications.append({
                     'id': f"p_att_{r.id}",
                     'type': 'attendance',
-                    'icon': 'fa-calendar-check',
+                    'icon': 'fa-calendar-check' if r.status == 'Present' else ('fa-clock' if r.status == 'Late' else 'fa-calendar-xmark'),
                     'color': '#10b981' if r.status == 'Present' else ('#f59e0b' if r.status == 'Late' else '#ef4444'),
                     'title': f"Attendance Recorded: {r.child.first_name} is {r.status}",
                     'message': r.absence_reason or f"Recorded as {r.status} for {r.child.shift or 'Morning'} Shift on {r.date}.",
@@ -3091,8 +3243,8 @@ class LiveNotificationsAPIView(APIView):
                     'link': '/parent/attendance/'
                 })
 
-            # 2. Child Supplementary Feeding / Food Intake Logs
-            recent_nut = NutritionRecord.objects.filter(child__in=my_children).select_related('child').order_by('-date', '-id')[:3]
+            # 6. Child Supplementary Feeding / Food Intake Logs
+            recent_nut = NutritionRecord.objects.filter(child__in=my_children).select_related('child').order_by('-date', '-id')[:2]
             for nr in recent_nut:
                 food_str = nr.food_item or 'Daycare Snack'
                 notifications.append({
@@ -3106,8 +3258,22 @@ class LiveNotificationsAPIView(APIView):
                     'link': '/parent/nutrition/'
                 })
 
-            # 3. Center Announcements
-            recent_ann = Announcement.objects.filter(status='Published').order_by('-created_at')[:3]
+            # 7. Latest Classroom Learning Activities
+            recent_acts = Activity.objects.all().order_by('-date', '-id')[:2]
+            for act in recent_acts:
+                notifications.append({
+                    'id': f"p_act_{act.id}",
+                    'type': 'activity',
+                    'icon': 'fa-shapes',
+                    'color': '#0ea5e9',
+                    'title': f"Classroom Activity: {act.name}",
+                    'message': (act.description or 'New daily learning activity posted at BMV3.')[:95],
+                    'timestamp': str(act.date),
+                    'link': '/parent/activities/'
+                })
+
+            # 8. Center Announcements
+            recent_ann = Announcement.objects.filter(status='Published').order_by('-created_at')[:2]
             for ann in recent_ann:
                 notifications.append({
                     'id': f"p_ann_{ann.id}",
@@ -3117,20 +3283,7 @@ class LiveNotificationsAPIView(APIView):
                     'title': f"Center Notice: {ann.title}",
                     'message': (ann.description or '')[:95],
                     'timestamp': str(ann.publish_date or ann.created_at.date()),
-                    'link': '/parent/home/'
-                })
-
-            # 4. ECCD Booklet Reminder
-            for ch in my_children[:2]:
-                notifications.append({
-                    'id': f"p_eccd_{ch.id}",
-                    'type': 'eccd',
-                    'icon': 'fa-book-open',
-                    'color': '#8b5cf6',
-                    'title': f"ECCD Booklet: {ch.first_name}'s 1st Assessment",
-                    'message': "Review and complete your parent baseline checklist across the 7 ECCD domains.",
-                    'timestamp': 'Current SY',
-                    'link': '/parent/milestones/'
+                    'link': '/home/#announcements'
                 })
 
         return Response({

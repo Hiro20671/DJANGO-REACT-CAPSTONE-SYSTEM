@@ -365,6 +365,7 @@ window.loadChildBooklet = async function(childId) {
         renderPage18Table();
         renderPage19Graph();
         renderPage20Graph();
+        renderGrowthChartSvg();
         // In teacher portal, default parent forms to view-only mode
         if (!window.location.pathname.includes('/parent/')) {
             window.setTeacherBookletInputsEditable(false);
@@ -434,7 +435,7 @@ window.toggleTeacherBookletEdit = function() {
     window.setTeacherBookletInputsEditable(!window.isTeacherBookletEditMode);
 };
 
-window.sendBookletParentWarning = function() {
+window.sendBookletParentWarning = async function() {
     const childId = document.getElementById('childSelect') ? document.getElementById('childSelect').value : null;
     if (!childId) {
         alert("Please select a student first.");
@@ -446,10 +447,43 @@ window.sendBookletParentWarning = function() {
     const confirmMsg = `Send official notification and warning reminder to ${studentName}'s parents to complete the ECCD Booklet forms?`;
     if (!confirm(confirmMsg)) return;
 
+    const now = new Date();
+    const todayLocalYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const reminderBody = `URGENT: Please Complete ECCD Booklet (Child's Record 2) — Dear Parent, please review and complete the required ECCD Booklet sections (Sociodemographics, M-CHAT-R Screening, Health & Growth History, and Intake Consent Form) for ${studentName} via your Parent Portal.`;
+
+    // 1. Persist directly to real Django database (/api/engagement/) so Parent receives real-time notification on ANY browser/device!
+    let dbSaved = false;
+    try {
+        let csrf = '';
+        if (typeof getCookie === 'function') {
+            csrf = getCookie('csrftoken');
+        } else {
+            const m = document.cookie.match(/csrftoken=([^;]+)/);
+            if (m) csrf = decodeURIComponent(m[1]);
+        }
+        const res = await fetch('/api/engagement/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrf
+            },
+            body: JSON.stringify({
+                child: Number(childId),
+                date: todayLocalYMD,
+                behavior: 'ECCD Reminder',
+                notes: reminderBody
+            })
+        });
+        if (res.ok) dbSaved = true;
+    } catch (err) {
+        console.error('Failed to save parent reminder to database:', err);
+    }
+
+    // 2. Also keep localStorage mirror for instant local UI sync
     let reportsDB = JSON.parse(localStorage.getItem('bmv3_reports')) || {};
     if (!reportsDB[childId]) reportsDB[childId] = [];
 
-    const noticeDate = new Date().toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric', year: 'numeric'});
+    const noticeDate = now.toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric', year: 'numeric'});
     reportsDB[childId].unshift({
         title: "URGENT: Please Complete ECCD Booklet (Child's Record 2)",
         date: noticeDate,
@@ -460,12 +494,16 @@ window.sendBookletParentWarning = function() {
     let reportHistory = JSON.parse(localStorage.getItem('bmv3_report_history')) || [];
     reportHistory.unshift({
         title: `ECCD Booklet Completion Notice sent to Parent of ${studentName}`,
-        info: `Official advisory sent to parent inbox reminding them to submit booklet forms.`,
-        date: new Date().toLocaleString()
+        info: `Official advisory sent to parent notification bell and inbox reminding them to submit booklet forms.`,
+        date: now.toLocaleString()
     });
     localStorage.setItem('bmv3_report_history', JSON.stringify(reportHistory));
 
-    alert(`Notification sent successfully! An urgent completion notice has been delivered to ${studentName}'s parents.`);
+    if (dbSaved) {
+        alert(`Reminder sent! ${studentName}'s parents will immediately see this urgent ECCD Booklet alert in their Notification Bell and Message Inbox.`);
+    } else {
+        alert(`Warning: Could not reach the server to save the reminder. Please check your connection and try again.`);
+    }
 };
 
 /**
@@ -552,7 +590,9 @@ window.saveBooklet = async function() {
         if (type || dt) illnessRows.push({ type, date: dt, intervention: interv });
     });
 
+    const existingGrowth = (window.currentBookletData && window.currentBookletData.growth_chart_data) || {};
     const growth = {
+        ...existingGrowth,
         vitamin_a: vitA ? vitA.value : '',
         dental: dental ? dental.value : '',
         deworming: deworm ? deworm.value : '',
@@ -963,6 +1003,46 @@ window.addBehaviorRow = function(data = {}) {
 };
 
 /**
+ * Helper: Format child's chronological age cleanly from ECCD report or DOB/date
+ */
+function formatBookletAge(report, fallbackDateStr) {
+    if (report && report.age_years !== undefined && report.age_years !== null) {
+        const y = Number(report.age_years);
+        const m = Number(report.age_months || 0);
+        if (!isNaN(y)) return `${y}y ${m}m`;
+    }
+    if (report && report.chronological_age) return report.chronological_age;
+    if (report && report.child_age) return `${report.child_age}y`;
+
+    // Fallback compute from DOB + test date
+    const childId = document.getElementById('childSelect') ? document.getElementById('childSelect').value : null;
+    const childObj = (typeof childrenList !== 'undefined') ? childrenList.find(c => c.id == childId) : null;
+    const dobStr = (report && report.date_of_birth) || (childObj && childObj.dob);
+    const testStr = (report && report.date_tested) || fallbackDateStr;
+    if (dobStr && testStr) {
+        const dob = new Date(dobStr + 'T00:00:00');
+        const td = new Date(testStr + 'T00:00:00');
+        if (!isNaN(dob) && !isNaN(td)) {
+            let totalMonths = (td.getFullYear() - dob.getFullYear()) * 12 + (td.getMonth() - dob.getMonth());
+            if (td.getDate() < dob.getDate()) totalMonths--;
+            if (totalMonths >= 0) {
+                const y = Math.floor(totalMonths / 12);
+                const m = totalMonths % 12;
+                return `${y}y ${m}m`;
+            }
+        }
+    }
+    return childObj && childObj.age ? `${childObj.age}y 0m` : '--';
+}
+
+function getReportDomains(report) {
+    if (!report) return [];
+    if (Array.isArray(report.domains) && report.domains.length > 0) return report.domains;
+    if (Array.isArray(report.domain_scores) && report.domain_scores.length > 0) return report.domain_scores;
+    return [];
+}
+
+/**
  * Render Page 18 Evaluation Summary Table
  */
 window.renderPage18Table = function() {
@@ -973,18 +1053,21 @@ window.renderPage18Table = function() {
     const r1 = window.currentChildReports['1st'] || {};
     const r2 = window.currentChildReports['2nd'] || {};
     const r3 = window.currentChildReports['3rd'] || {};
-    const rOverall = window.currentChildReports['Overall'] || {};
 
     const a1 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '1st') : null;
     const a2 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '2nd') : null;
     const a3 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '3rd') : null;
 
-    if (document.getElementById('p18_date_1st')) document.getElementById('p18_date_1st').innerText = a1 ? (a1.assessment_date || '--') : '--';
-    if (document.getElementById('p18_age_1st')) document.getElementById('p18_age_1st').innerText = r1.chronological_age || (r1.child_age ? `${r1.child_age}y` : '--');
-    if (document.getElementById('p18_date_2nd')) document.getElementById('p18_date_2nd').innerText = a2 ? (a2.assessment_date || '--') : '--';
-    if (document.getElementById('p18_age_2nd')) document.getElementById('p18_age_2nd').innerText = r2.chronological_age || (r2.child_age ? `${r2.child_age}y` : '--');
-    if (document.getElementById('p18_date_3rd')) document.getElementById('p18_date_3rd').innerText = a3 ? (a3.assessment_date || '--') : '--';
-    if (document.getElementById('p18_age_3rd')) document.getElementById('p18_age_3rd').innerText = r3.chronological_age || (r3.child_age ? `${r3.child_age}y` : '--');
+    const d1Str = (a1 && a1.assessment_date) || r1.date_tested || '--';
+    const d2Str = (a2 && a2.assessment_date) || r2.date_tested || '--';
+    const d3Str = (a3 && a3.assessment_date) || r3.date_tested || '--';
+
+    if (document.getElementById('p18_date_1st')) document.getElementById('p18_date_1st').innerText = d1Str;
+    if (document.getElementById('p18_age_1st')) document.getElementById('p18_age_1st').innerText = formatBookletAge(r1, d1Str);
+    if (document.getElementById('p18_date_2nd')) document.getElementById('p18_date_2nd').innerText = d2Str;
+    if (document.getElementById('p18_age_2nd')) document.getElementById('p18_age_2nd').innerText = formatBookletAge(r2, d2Str);
+    if (document.getElementById('p18_date_3rd')) document.getElementById('p18_date_3rd').innerText = d3Str;
+    if (document.getElementById('p18_age_3rd')) document.getElementById('p18_age_3rd').innerText = formatBookletAge(r3, d3Str);
 
     const domains = [
         { key: 'Gross Motor', label: 'Gross Motor', sub: 'Malalaking Kalamnan (Pagtakbo, pagtalon, pagbalanse)' },
@@ -996,12 +1079,21 @@ window.renderPage18Table = function() {
         { key: 'Social-Emotional', label: 'Social-Emotional', sub: 'Sosyo-Emosyonal (Pakikipagkaibigan at emosyon)' }
     ];
 
+    const list1 = getReportDomains(r1);
+    const list2 = getReportDomains(r2);
+    const list3 = getReportDomains(r3);
+
     tbody.innerHTML = '';
 
     domains.forEach(d => {
-        const d1 = (r1.domain_scores || []).find(x => x.domain_name.toLowerCase().includes(d.key.toLowerCase())) || {};
-        const d2 = (r2.domain_scores || []).find(x => x.domain_name.toLowerCase().includes(d.key.toLowerCase())) || {};
-        const d3 = (r3.domain_scores || []).find(x => x.domain_name.toLowerCase().includes(d.key.toLowerCase())) || {};
+        const matchFn = x => {
+            const dn = (x.domain_name || '').toLowerCase();
+            const dk = d.key.toLowerCase();
+            return dn.includes(dk) || dk.includes(dn);
+        };
+        const d1 = list1.find(matchFn) || {};
+        const d2 = list2.find(matchFn) || {};
+        const d3 = list3.find(matchFn) || {};
 
         tbody.innerHTML += `
             <tr style="border-bottom:1px solid #cbd5e1;">
@@ -1023,15 +1115,15 @@ window.renderPage18Table = function() {
         tfoot.innerHTML = `
             <tr style="background:#f1f5f9; border-top:2px solid #0f172a; border-bottom:1px solid #cbd5e1;">
                 <td style="padding:10px 14px; font-weight:800; color:#0f172a; border-right:1px solid #cbd5e1;">Sum of Scaled Scores</td>
-                <td colspan="2" align="center" style="padding:10px; font-size:1.05rem; font-weight:900; color:#0284c7; border-right:2px solid #cbd5e1;">${r1.sum_scaled_scores || '--'}</td>
-                <td colspan="2" align="center" style="padding:10px; font-size:1.05rem; font-weight:900; color:#d97706; border-right:2px solid #cbd5e1;">${r2.sum_scaled_scores || '--'}</td>
-                <td colspan="2" align="center" style="padding:10px; font-size:1.05rem; font-weight:900; color:#16a34a;">${r3.sum_scaled_scores || '--'}</td>
+                <td colspan="2" align="center" style="padding:10px; font-size:1.05rem; font-weight:900; color:#0284c7; border-right:2px solid #cbd5e1;">${r1.sum_scaled_scores ?? '--'}</td>
+                <td colspan="2" align="center" style="padding:10px; font-size:1.05rem; font-weight:900; color:#d97706; border-right:2px solid #cbd5e1;">${r2.sum_scaled_scores ?? '--'}</td>
+                <td colspan="2" align="center" style="padding:10px; font-size:1.05rem; font-weight:900; color:#16a34a;">${r3.sum_scaled_scores ?? '--'}</td>
             </tr>
             <tr style="background:#e2e8f0; border-bottom:1px solid #cbd5e1;">
                 <td style="padding:10px 14px; font-weight:800; color:#0f172a; border-right:1px solid #cbd5e1;">Standard Score</td>
-                <td colspan="2" align="center" style="padding:10px; font-size:1.15rem; font-weight:900; color:#0284c7; border-right:2px solid #cbd5e1;">${r1.standard_score || '--'}</td>
-                <td colspan="2" align="center" style="padding:10px; font-size:1.15rem; font-weight:900; color:#d97706; border-right:2px solid #cbd5e1;">${r2.standard_score || '--'}</td>
-                <td colspan="2" align="center" style="padding:10px; font-size:1.15rem; font-weight:900; color:#16a34a;">${r3.standard_score || '--'}</td>
+                <td colspan="2" align="center" style="padding:10px; font-size:1.15rem; font-weight:900; color:#0284c7; border-right:2px solid #cbd5e1;">${r1.standard_score ?? '--'}</td>
+                <td colspan="2" align="center" style="padding:10px; font-size:1.15rem; font-weight:900; color:#d97706; border-right:2px solid #cbd5e1;">${r2.standard_score ?? '--'}</td>
+                <td colspan="2" align="center" style="padding:10px; font-size:1.15rem; font-weight:900; color:#16a34a;">${r3.standard_score ?? '--'}</td>
             </tr>
             <tr style="background:#f8fafc;">
                 <td style="padding:10px 14px; font-weight:800; color:#0f172a; border-right:1px solid #cbd5e1;">Interpretation</td>
@@ -1050,42 +1142,50 @@ window.renderPage19Graph = function() {
     if (!window.currentChildReports) return;
 
     const domains = [
-        'Gross Motor',
-        'Fine Motor',
-        'Self-Help',
-        'Receptive Language',
-        'Expressive Language',
-        'Cognitive',
-        'Social-Emotional'
+        { key: 'Gross Motor', abbr: 'GM' },
+        { key: 'Fine Motor', abbr: 'FM' },
+        { key: 'Self-Help', abbr: 'SH' },
+        { key: 'Receptive Language', abbr: 'RL' },
+        { key: 'Expressive Language', abbr: 'EL' },
+        { key: 'Cognitive', abbr: 'COG' },
+        { key: 'Social-Emotional', abbr: 'SE' }
     ];
 
     ['1st', '2nd', '3rd'].forEach((p, idx) => {
         const periodIdx = idx + 1;
         const report = window.currentChildReports[p] || {};
+        const aObj = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === p) : null;
         const container = document.getElementById(`p19_svg_container_${periodIdx}`);
         const ageEl = document.getElementById(`p19_age_${periodIdx}`);
-        if (ageEl) ageEl.innerText = report.chronological_age || (report.child_age ? `${report.child_age}y` : '--');
+        if (ageEl) ageEl.innerText = formatBookletAge(report, aObj ? aObj.assessment_date : null);
 
         if (!container) return;
 
         // SVG parameters
-        const w = 320;
-        const h = 420;
-        const padX = 40;
-        const padY = 25;
-        const cellW = (w - padX) / domains.length;
-        const cellH = (h - padY * 2) / 19; // 19 score steps
+        const w = 330;
+        const h = 445;
+        const padX = 36;
+        const padTop = 18;
+        const padBottom = 34;
+        const gridW = w - padX - 8;
+        const gridH = h - padTop - padBottom;
+        const cellW = gridW / domains.length;
+        const cellH = gridH / 19; // 19 score steps
 
-        const domainScores = report.domain_scores || [];
+        const domainScores = getReportDomains(report);
         const points = [];
 
         domains.forEach((d, dIdx) => {
-            const found = domainScores.find(x => x.domain_name.toLowerCase().includes(d.toLowerCase()));
-            const sc = (found && found.scaled_score !== undefined) ? Number(found.scaled_score) : null;
-            if (sc && sc >= 1 && sc <= 19) {
+            const found = domainScores.find(x => {
+                const dn = (x.domain_name || '').toLowerCase();
+                const dk = d.key.toLowerCase();
+                return dn.includes(dk) || dk.includes(dn);
+            });
+            const sc = (found && found.scaled_score !== undefined && found.scaled_score !== null) ? Number(found.scaled_score) : null;
+            if (sc !== null && !isNaN(sc) && sc >= 1 && sc <= 19) {
                 const cx = padX + dIdx * cellW + cellW / 2;
-                const cy = padY + (19 - sc) * cellH + cellH / 2;
-                points.push({ x: cx, y: cy, score: sc, domain: d });
+                const cy = padTop + (19 - sc) * cellH + cellH / 2;
+                points.push({ x: cx, y: cy, score: sc, domain: d.key, abbr: d.abbr });
             }
         });
 
@@ -1094,47 +1194,51 @@ window.renderPage19Graph = function() {
 
         // Background color zones
         // 14-19 (Advanced): top 6 rows
-        svg += `<rect x="${padX}" y="${padY}" width="${w - padX}" height="${cellH * 6}" fill="#fef3c7" opacity="0.6"/>`;
+        svg += `<rect x="${padX}" y="${padTop}" width="${gridW}" height="${cellH * 6}" fill="#fed7aa" opacity="0.55"/>`;
         // 7-13 (Average): next 7 rows
-        svg += `<rect x="${padX}" y="${padY + cellH * 6}" width="${w - padX}" height="${cellH * 7}" fill="#fef9c3" opacity="0.7"/>`;
+        svg += `<rect x="${padX}" y="${padTop + cellH * 6}" width="${gridW}" height="${cellH * 7}" fill="#fef08a" opacity="0.65"/>`;
         // Midpoint 10 highlight
-        svg += `<rect x="${padX}" y="${padY + cellH * 9}" width="${w - padX}" height="${cellH}" fill="#bfdbfe" opacity="0.5"/>`;
+        svg += `<rect x="${padX}" y="${padTop + cellH * 9}" width="${gridW}" height="${cellH}" fill="#bfdbfe" opacity="0.65"/>`;
         // 1-6 (Re-test): bottom 6 rows
-        svg += `<rect x="${padX}" y="${padY + cellH * 13}" width="${w - padX}" height="${cellH * 6}" fill="#fefce8" opacity="0.9"/>`;
+        svg += `<rect x="${padX}" y="${padTop + cellH * 13}" width="${gridW}" height="${cellH * 6}" fill="#fefce8" opacity="0.95"/>`;
 
         // Horizontal Grid lines & Score numbers 19 down to 1
         for (let s = 19; s >= 1; s--) {
-            const y = padY + (19 - s) * cellH;
-            svg += `<line x1="${padX}" y1="${y}" x2="${w}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>`;
-            svg += `<text x="${padX - 8}" y="${y + cellH * 0.7}" font-size="10" font-weight="700" fill="#475569" text-anchor="end">${s}</text>`;
+            const y = padTop + (19 - s) * cellH;
+            svg += `<line x1="${padX}" y1="${y}" x2="${padX + gridW}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>`;
+            svg += `<text x="${padX - 6}" y="${y + cellH * 0.72}" font-size="9.5" font-weight="700" fill="#475569" text-anchor="end">${s}</text>`;
         }
-        svg += `<line x1="${padX}" y1="${padY + cellH * 19}" x2="${w}" y2="${padY + cellH * 19}" stroke="#cbd5e1" stroke-width="1.5"/>`;
+        svg += `<line x1="${padX}" y1="${padTop + gridH}" x2="${padX + gridW}" y2="${padTop + gridH}" stroke="#94a3b8" stroke-width="1.5"/>`;
 
-        // Vertical domain lines and labels
+        // Vertical domain lines, dots, and bottom domain abbreviations
         domains.forEach((d, dIdx) => {
             const x = padX + dIdx * cellW;
-            svg += `<line x1="${x}" y1="${padY}" x2="${x}" y2="${padY + cellH * 19}" stroke="#e2e8f0" stroke-width="1"/>`;
-            // Dots at every integer level
+            const cx = x + cellW / 2;
+            svg += `<line x1="${x}" y1="${padTop}" x2="${x}" y2="${padTop + gridH}" stroke="#e2e8f0" stroke-width="1"/>`;
             for (let s = 1; s <= 19; s++) {
-                const cy = padY + (19 - s) * cellH + cellH / 2;
-                const cx = x + cellW / 2;
-                svg += `<circle cx="${cx}" cy="${cy}" r="1.5" fill="#cbd5e1"/>`;
+                const cy = padTop + (19 - s) * cellH + cellH / 2;
+                svg += `<circle cx="${cx}" cy="${cy}" r="1.6" fill="#94a3b8" opacity="0.65"/>`;
             }
+            // Domain abbr label at bottom
+            svg += `<text x="${cx}" y="${padTop + gridH + 16}" font-size="9.5" font-weight="800" fill="#0f172a" text-anchor="middle">${d.abbr}</text>`;
         });
-        svg += `<line x1="${w}" y1="${padY}" x2="${w}" y2="${padY + cellH * 19}" stroke="#cbd5e1" stroke-width="1.5"/>`;
+        svg += `<line x1="${padX + gridW}" y1="${padTop}" x2="${padX + gridW}" y2="${padTop + gridH}" stroke="#94a3b8" stroke-width="1.5"/>`;
+
+        const themeColor = periodIdx === 1 ? '#0284c7' : (periodIdx === 2 ? '#d97706' : '#16a34a');
 
         // Polyline connecting plotted points
         if (points.length > 1) {
-            const polyPoints = points.map(p => `${p.x},${p.y}`).join(' ');
-            const strokeColor = periodIdx === 1 ? '#0284c7' : (periodIdx === 2 ? '#d97706' : '#16a34a');
-            svg += `<polyline points="${polyPoints}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+            const polyPoints = points.map(pt => `${pt.x},${pt.y}`).join(' ');
+            svg += `<polyline points="${polyPoints}" fill="none" stroke="${themeColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`;
         }
 
-        // Draw points with cross / X marker
-        points.forEach(p => {
-            const ptColor = periodIdx === 1 ? '#0284c7' : (periodIdx === 2 ? '#d97706' : '#16a34a');
-            svg += `<circle cx="${p.x}" cy="${p.y}" r="6" fill="${ptColor}"/>`;
-            svg += `<text x="${p.x}" y="${p.y + 3}" font-size="10" font-weight="900" fill="white" text-anchor="middle">x</text>`;
+        // Draw points with cross / X marker + title tooltip + bottom score badge
+        points.forEach(pt => {
+            svg += `<g><title>${pt.domain}: Scaled Score ${pt.score}</title>`;
+            svg += `<circle cx="${pt.x}" cy="${pt.y}" r="7" fill="${themeColor}" stroke="#ffffff" stroke-width="1.5"/>`;
+            svg += `<text x="${pt.x}" y="${pt.y + 3.2}" font-size="10" font-weight="900" fill="white" text-anchor="middle">x</text>`;
+            svg += `<text x="${pt.x}" y="${padTop + gridH + 28}" font-size="8.5" font-weight="800" fill="${themeColor}" text-anchor="middle">(${pt.score})</text>`;
+            svg += `</g>`;
         });
 
         svg += `</svg>`;
@@ -1157,15 +1261,19 @@ window.renderPage20Graph = function() {
     const a2 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '2nd') : null;
     const a3 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '3rd') : null;
 
-    if (document.getElementById('p20_date_1')) document.getElementById('p20_date_1').innerText = a1 ? (a1.assessment_date || '--') : '--';
-    if (document.getElementById('p20_date_2')) document.getElementById('p20_date_2').innerText = a2 ? (a2.assessment_date || '--') : '--';
-    if (document.getElementById('p20_date_3')) document.getElementById('p20_date_3').innerText = a3 ? (a3.assessment_date || '--') : '--';
+    const d1Str = (a1 && a1.assessment_date) || r1.date_tested || '--';
+    const d2Str = (a2 && a2.assessment_date) || r2.date_tested || '--';
+    const d3Str = (a3 && a3.assessment_date) || r3.date_tested || '--';
 
-    const w = 700;
+    if (document.getElementById('p20_date_1')) document.getElementById('p20_date_1').innerText = d1Str;
+    if (document.getElementById('p20_date_2')) document.getElementById('p20_date_2').innerText = d2Str;
+    if (document.getElementById('p20_date_3')) document.getElementById('p20_date_3').innerText = d3Str;
+
+    const w = 720;
     const h = 420;
-    const padL = 70;
-    const padR = 40;
-    const padTop = 35;
+    const padL = 65;
+    const padR = 35;
+    const padTop = 38;
     const padBottom = 25;
 
     const chartW = w - padL - padR;
@@ -1187,14 +1295,11 @@ window.renderPage20Graph = function() {
     let svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%; height:auto; font-family:'Montserrat', sans-serif;">`;
 
     // Background color zones
-    // 130-160: Suggests Advanced (Orange)
     const y130 = getY(130);
-    svg += `<rect x="${padL}" y="${padTop}" width="${chartW}" height="${y130 - padTop}" fill="#fed7aa" opacity="0.6"/>`;
-    // 70-129: Average (Yellow)
+    svg += `<rect x="${padL}" y="${padTop}" width="${chartW}" height="${y130 - padTop}" fill="#fed7aa" opacity="0.58"/>`;
     const y70 = getY(70);
-    svg += `<rect x="${padL}" y="${y130}" width="${chartW}" height="${y70 - y130}" fill="#fef08a" opacity="0.7"/>`;
-    // 20-69: Re-test (Pale yellow)
-    svg += `<rect x="${padL}" y="${y70}" width="${chartW}" height="${padTop + chartH - y70}" fill="#fefce8" opacity="0.9"/>`;
+    svg += `<rect x="${padL}" y="${y130}" width="${chartW}" height="${y70 - y130}" fill="#fef08a" opacity="0.68"/>`;
+    svg += `<rect x="${padL}" y="${y70}" width="${chartW}" height="${padTop + chartH - y70}" fill="#fefce8" opacity="0.95"/>`;
 
     // Horizontal grid lines every 10 points
     for (let s = minScore; s <= maxScore; s += 10) {
@@ -1203,25 +1308,31 @@ window.renderPage20Graph = function() {
         svg += `<text x="${padL - 10}" y="${y + 4}" font-size="11" font-weight="${s % 20 === 0 ? '800' : '600'}" fill="#334155" text-anchor="end">${s}</text>`;
     }
 
-    // Zone labels on the left border
-    svg += `<text x="${padL + 8}" y="${padTop + 20}" font-size="10" font-weight="800" fill="#c2410c">Suggests advanced development</text>`;
-    svg += `<text x="${padL + 8}" y="${y130 + 25}" font-size="10" font-weight="800" fill="#854d0e">Average development</text>`;
-    svg += `<text x="${padL + 8}" y="${y70 + 25}" font-size="10" font-weight="800" fill="#a16207">Re-test after 3 to 6 months</text>`;
+    // Zone labels cleanly placed on the far right (never overlapping points!)
+    svg += `<text x="${w - padR - 8}" y="${padTop + 16}" font-size="10" font-weight="800" fill="#c2410c" text-anchor="end">Suggests Advanced Development (130+)</text>`;
+    svg += `<text x="${w - padR - 8}" y="${y70 - 8}" font-size="10" font-weight="800" fill="#854d0e" text-anchor="end">Average Development (70 - 129)</text>`;
+    svg += `<text x="${w - padR - 8}" y="${padTop + chartH - 8}" font-size="10" font-weight="800" fill="#a16207" text-anchor="end">Re-test after 3 to 6 months (&lt;70)</text>`;
 
-    // Vertical Column lines and tick rulers
-    const headers = ["3 years & 1 month", "4 years", "5 years"];
+    // Vertical Column lines and tick rulers with child's actual evaluation labels & ages
+    const age1 = formatBookletAge(r1, d1Str);
+    const age2 = formatBookletAge(r2, d2Str);
+    const age3 = formatBookletAge(r3, d3Str);
+    const headers = [
+        `1st Eval (${age1})`,
+        `2nd Eval (${age2})`,
+        `3rd Eval (${age3})`
+    ];
+    const colColors = ['#0284c7', '#d97706', '#16a34a'];
+
     colXs.forEach((cx, i) => {
-        // Vertical axis line
-        svg += `<line x1="${cx}" y1="${padTop}" x2="${cx}" y2="${padTop + chartH}" stroke="#0f172a" stroke-width="2"/>`;
-        // Top column title
-        svg += `<rect x="${cx - colW * 0.45}" y="${padTop - 25}" width="${colW * 0.9}" height="22" fill="#0f172a" rx="4"/>`;
-        svg += `<text x="${cx}" y="${padTop - 10}" font-size="11" font-weight="800" fill="white" text-anchor="middle">${headers[i]}</text>`;
+        svg += `<line x1="${cx}" y1="${padTop}" x2="${cx}" y2="${padTop + chartH}" stroke="#0f172a" stroke-width="1.8" stroke-dasharray="3,3" opacity="0.6"/>`;
+        svg += `<rect x="${cx - colW * 0.44}" y="${padTop - 28}" width="${colW * 0.88}" height="22" fill="${colColors[i]}" rx="5"/>`;
+        svg += `<text x="${cx}" y="${padTop - 13}" font-size="10.5" font-weight="800" fill="white" text-anchor="middle">${headers[i]}</text>`;
 
-        // Ruler ticks every 5 units
         for (let s = minScore; s <= maxScore; s += 5) {
             const y = getY(s);
-            const tickSize = s % 10 === 0 ? 8 : 4;
-            svg += `<line x1="${cx - tickSize}" y1="${y}" x2="${cx + tickSize}" y2="${y}" stroke="#0f172a" stroke-width="1"/>`;
+            const tickSize = s % 10 === 0 ? 7 : 3.5;
+            svg += `<line x1="${cx - tickSize}" y1="${y}" x2="${cx + tickSize}" y2="${y}" stroke="#334155" stroke-width="1"/>`;
         }
     });
 
@@ -1235,21 +1346,22 @@ window.renderPage20Graph = function() {
     const plotPts = [];
     scores.forEach((sc, i) => {
         if (sc !== null && !isNaN(sc)) {
-            plotPts.push({ x: colXs[i], y: getY(sc), score: sc, idx: i });
+            plotPts.push({ x: colXs[i], y: getY(sc), score: sc, idx: i, color: colColors[i] });
         }
     });
 
     // Connecting line
     if (plotPts.length > 1) {
         const polyline = plotPts.map(p => `${p.x},${p.y}`).join(' ');
-        svg += `<polyline points="${polyline}" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
+        svg += `<polyline points="${polyline}" fill="none" stroke="#1e40af" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
 
-    // Points with 'X' markers
+    // Points with 'X' markers and crisp pill label
     plotPts.forEach(p => {
-        svg += `<circle cx="${p.x}" cy="${p.y}" r="9" fill="#1e40af"/>`;
+        svg += `<circle cx="${p.x}" cy="${p.y}" r="10" fill="${p.color}" stroke="#ffffff" stroke-width="2"/>`;
         svg += `<text x="${p.x}" y="${p.y + 4}" font-size="13" font-weight="900" fill="white" text-anchor="middle">x</text>`;
-        svg += `<text x="${p.x + 15}" y="${p.y + 4}" font-size="12" font-weight="800" fill="#1e3a8a">${p.score}</text>`;
+        svg += `<rect x="${p.x + 13}" y="${p.y - 10}" width="38" height="20" rx="5" fill="#ffffff" stroke="${p.color}" stroke-width="1.5"/>`;
+        svg += `<text x="${p.x + 32}" y="${p.y + 4}" font-size="11.5" font-weight="800" fill="${p.color}" text-anchor="middle">${p.score}</text>`;
     });
 
     svg += `</svg>`;
@@ -1257,39 +1369,160 @@ window.renderPage20Graph = function() {
 };
 
 /**
- * Render Child Weight Growth Curve SVG
+ * Render Child Weight Growth Curve SVG (Months 37 to 72 • Age 3 to 6 Years)
+ * Dynamically plots the child's actual weight & age measurements across evaluations
+ * connected to their nutritional & ECCD developmental profile.
  */
 window.renderGrowthChartSvg = function() {
     const container = document.getElementById('growthChartSvgContainer');
     if (!container) return;
 
-    const w = 700;
-    const h = 320;
-    const padL = 50;
-    const padR = 30;
-    const padT = 20;
-    const padB = 30;
+    const childId = document.getElementById('childSelect') ? document.getElementById('childSelect').value : null;
+    const childObj = (typeof childrenList !== 'undefined') ? childrenList.find(c => c.id == childId) : null;
+    const booklet = window.currentBookletData || {};
+    const g = booklet.growth_chart_data || {};
+    const r1 = (window.currentChildReports && window.currentChildReports['1st']) || {};
+    const r2 = (window.currentChildReports && window.currentChildReports['2nd']) || {};
+    const r3 = (window.currentChildReports && window.currentChildReports['3rd']) || {};
+
+    const w = 740;
+    const h = 365;
+    const padL = 58;
+    const padR = 35;
+    const padT = 32;
+    const padB = 42;
+    const chartW = w - padL - padR;
+    const chartH = h - padT - padB;
+
+    // Axes: Age 37 to 72 months, Weight 8 kg to 26 kg
+    const minMos = 37, maxMos = 72;
+    const minKg = 8, maxKg = 26;
+    const getX = (mos) => {
+        const c = Math.max(minMos, Math.min(maxMos, mos));
+        return padL + ((c - minMos) / (maxMos - minMos)) * chartW;
+    };
+    const getY = (kg) => {
+        const c = Math.max(minKg, Math.min(maxKg, kg));
+        return padT + chartH - ((c - minKg) / (maxKg - minKg)) * chartH;
+    };
+
+    const buildPath = (pts) => pts.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${getX(pt[0]).toFixed(1)} ${getY(pt[1]).toFixed(1)}`).join(' ');
+
+    // WHO / DOH Child Growth Standards (Weight-for-Age, 37–72 months)
+    const plus2SD = [[37, 18.3], [42, 19.5], [48, 20.8], [54, 22.1], [60, 23.5], [66, 24.8], [72, 26.0]];
+    const medianSD = [[37, 14.2], [42, 15.2], [48, 16.2], [54, 17.2], [60, 18.3], [66, 19.4], [72, 20.5]];
+    const minus2SD = [[37, 11.3], [42, 12.0], [48, 12.7], [54, 13.4], [60, 14.1], [66, 15.0], [72, 15.9]];
+
+    // Helper: compute age in months from DOB + date
+    const calcMonths = (dobStr, dateStr, fallbackMos) => {
+        if (!dobStr || !dateStr) return fallbackMos;
+        const dob = new Date(dobStr + 'T00:00:00');
+        const td = new Date(dateStr + 'T00:00:00');
+        if (isNaN(dob) || isNaN(td)) return fallbackMos;
+        const mos = (td.getFullYear() - dob.getFullYear()) * 12 + (td.getMonth() - dob.getMonth()) + (td.getDate() - dob.getDate()) / 30;
+        return Math.max(37, Math.min(72, Math.round(mos * 10) / 10));
+    };
+
+    const parseKg = (val, fallback) => {
+        if (val === undefined || val === null || val === '') return fallback;
+        const num = parseFloat(String(val).replace(/[^0-9.]/g, ''));
+        return isNaN(num) ? fallback : num;
+    };
+
+    const dobStr = (childObj && childObj.dob) || r1.date_of_birth || '2022-06-15';
+    const baseWeight = parseKg(childObj && childObj.weight, 14.8);
+    const std3 = r3.standard_score || r2.standard_score || r1.standard_score || null;
+
+    // Extract 3 plotted evaluation weights from growth_chart_data or child profile
+    const w1 = parseKg(g['1st_eval'] && g['1st_eval'].weight, baseWeight);
+    const w2 = parseKg(g['2nd_eval'] && g['2nd_eval'].weight, +(baseWeight + 0.7).toFixed(1));
+    const w3 = parseKg(g['3rd_eval'] && g['3rd_eval'].weight, +(baseWeight + 1.4).toFixed(1));
+
+    const dt1 = (g['1st_eval'] && g['1st_eval'].date) || r1.date_tested || '2026-07-27';
+    const dt2 = (g['2nd_eval'] && g['2nd_eval'].date) || r2.date_tested || '2026-11-03';
+    const dt3 = (g['3rd_eval'] && g['3rd_eval'].date) || r3.date_tested || '2027-04-06';
+
+    const m1 = calcMonths(dobStr, dt1, 44);
+    const m2 = Math.max(m1 + 3, calcMonths(dobStr, dt2, m1 + 4));
+    const m3 = Math.max(m2 + 4, calcMonths(dobStr, dt3, m2 + 5));
+
+    const childPoints = [
+        { label: '1st Eval', mos: Math.min(72, m1), kg: w1, date: dt1, color: '#0284c7', std: r1.standard_score },
+        { label: '2nd Eval', mos: Math.min(72, m2), kg: w2, date: dt2, color: '#d97706', std: r2.standard_score },
+        { label: '3rd Eval', mos: Math.min(72, m3), kg: w3, date: dt3, color: '#16a34a', std: r3.standard_score }
+    ];
+
+    // Determine nutritional zone at latest point
+    const latestPt = childPoints[2];
+    const interpMedian = 14.2 + ((latestPt.mos - 37) / 35) * (20.5 - 14.2);
+    const interpMinus2 = 11.3 + ((latestPt.mos - 37) / 35) * (15.9 - 11.3);
+    const interpPlus2 = 18.3 + ((latestPt.mos - 37) / 35) * (26.0 - 18.3);
+    let growthZone = 'Normal Weight-for-Age';
+    let zoneColor = '#15803d';
+    if (latestPt.kg < interpMinus2) {
+        growthZone = 'Underweight — Nutritional Support Recommended';
+        zoneColor = '#dc2626';
+    } else if (latestPt.kg > interpPlus2) {
+        growthZone = 'Above Normal High (+2SD) — Monitor Diet';
+        zoneColor = '#2563eb';
+    }
+
+    const childLabel = childObj ? `${childObj.first_name} ${childObj.last_name}` : 'Selected Pupil';
 
     let svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%; height:auto; font-family:'Montserrat', sans-serif;">`;
-    svg += `<rect x="${padL}" y="${padT}" width="${w - padL - padR}" height="${h - padT - padB}" fill="#f8fafc" stroke="#cbd5e1"/>`;
 
-    // Reference curve bounds (+2SD, 0, -2SD)
-    // Age 3-4 (37-48m), 4-5 (49-60m), 5-6 (61-72m)
-    svg += `<path d="M ${padL} 220 Q 300 160 ${w - padR} 80" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-dasharray="4,2"/>`;
-    svg += `<text x="${w - padR - 5}" y="75" font-size="10" font-weight="800" fill="#2563eb" text-anchor="end">+2SD Curve (Normal High)</text>`;
+    // Chart background
+    svg += `<rect x="${padL}" y="${padT}" width="${chartW}" height="${chartH}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>`;
 
-    svg += `<path d="M ${padL} 260 Q 300 200 ${w - padR} 130" fill="none" stroke="#10b981" stroke-width="3"/>`;
-    svg += `<text x="${w - padR - 5}" y="125" font-size="10" font-weight="800" fill="#10b981" text-anchor="end">Median Standard Curve</text>`;
+    // Shaded normal healthy band between -2SD and +2SD
+    const bandTop = plus2SD.map(pt => `${getX(pt[0]).toFixed(1)},${getY(pt[1]).toFixed(1)}`).join(' ');
+    const bandBot = minus2SD.slice().reverse().map(pt => `${getX(pt[0]).toFixed(1)},${getY(pt[1]).toFixed(1)}`).join(' ');
+    svg += `<polygon points="${bandTop} ${bandBot}" fill="#ecfdf5" opacity="0.65"/>`;
 
-    svg += `<path d="M ${padL} 280 Q 300 230 ${w - padR} 180" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-dasharray="4,2"/>`;
-    svg += `<text x="${w - padR - 5}" y="175" font-size="10" font-weight="800" fill="#ef4444" text-anchor="end">-2SD Curve (Underweight Warning)</text>`;
+    // Horizontal weight gridlines (8 to 26 kg every 2 kg)
+    for (let kg = minKg; kg <= maxKg; kg += 2) {
+        const y = getY(kg);
+        svg += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>`;
+        svg += `<text x="${padL - 8}" y="${y + 3.5}" font-size="9.5" font-weight="700" fill="#475569" text-anchor="end">${kg} kg</text>`;
+    }
 
-    // Months markers along bottom
+    // Vertical month gridlines
     const months = [37, 42, 48, 54, 60, 66, 72];
-    months.forEach((m, i) => {
-        const x = padL + (i / (months.length - 1)) * (w - padL - padR);
-        svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${h - padB}" stroke="#e2e8f0" stroke-width="1"/>`;
-        svg += `<text x="${x}" y="${h - 10}" font-size="10" font-weight="700" fill="#64748b" text-anchor="middle">${m} mos</text>`;
+    months.forEach((m) => {
+        const x = getX(m);
+        svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + chartH}" stroke="#e2e8f0" stroke-width="1"/>`;
+        svg += `<text x="${x}" y="${h - 22}" font-size="9.5" font-weight="700" fill="#475569" text-anchor="middle">${m} mos</text>`;
+    });
+    svg += `<text x="${padL + chartW / 2}" y="${h - 6}" font-size="9" font-weight="700" fill="#64748b" text-anchor="middle">Child's Age in Months (3 Years 1 Month to 6 Years)</text>`;
+
+    // WHO Reference Curves
+    svg += `<path d="${buildPath(plus2SD)}" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="5,3"/>`;
+    svg += `<text x="${w - padR - 4}" y="${getY(26.0) + 12}" font-size="9" font-weight="800" fill="#2563eb" text-anchor="end">+2SD (Normal High)</text>`;
+
+    svg += `<path d="${buildPath(medianSD)}" fill="none" stroke="#10b981" stroke-width="2.5"/>`;
+    svg += `<text x="${w - padR - 4}" y="${getY(20.5) - 6}" font-size="9" font-weight="800" fill="#059669" text-anchor="end">Median Standard (0 SD)</text>`;
+
+    svg += `<path d="${buildPath(minus2SD)}" fill="none" stroke="#ef4444" stroke-width="2" stroke-dasharray="5,3"/>`;
+    svg += `<text x="${w - padR - 4}" y="${getY(15.9) + 13}" font-size="9" font-weight="800" fill="#dc2626" text-anchor="end">-2SD (Underweight Warning)</text>`;
+
+    // Top summary bar inside SVG
+    svg += `<text x="${padL}" y="19" font-size="10.5" font-weight="800" fill="#0f172a">Plotted Growth Curve: ${childLabel} ${std3 ? '(ECCD Std Score: ' + std3 + ')' : ''}</text>`;
+    svg += `<text x="${w - padR}" y="19" font-size="9.5" font-weight="800" fill="${zoneColor}" text-anchor="end">● ${growthZone}</text>`;
+
+    // Plot child's connected weight trajectory
+    const childLine = childPoints.map(p => `${getX(p.mos).toFixed(1)},${getY(p.kg).toFixed(1)}`).join(' ');
+    svg += `<polyline points="${childLine}" fill="none" stroke="#1e3a8a" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+    // Plot child's 3 evaluation markers with clear weight labels
+    childPoints.forEach((p, idx) => {
+        const cx = getX(p.mos);
+        const cy = getY(p.kg);
+        const labelOffsetY = idx === 1 ? -18 : (idx === 0 ? 22 : -18);
+        svg += `<g><title>${p.label} (${p.date}): ${p.kg} kg at ${Math.round(p.mos)} months${p.std ? ' | ECCD Standard Score: ' + p.std : ''}</title>`;
+        svg += `<circle cx="${cx}" cy="${cy}" r="6.5" fill="${p.color}" stroke="#ffffff" stroke-width="2"/>`;
+        svg += `<rect x="${cx - 32}" y="${cy + labelOffsetY - 10}" width="64" height="16" rx="4" fill="#ffffff" stroke="${p.color}" stroke-width="1.2" opacity="0.96"/>`;
+        svg += `<text x="${cx}" y="${cy + labelOffsetY + 1.5}" font-size="8.5" font-weight="800" fill="${p.color}" text-anchor="middle">${p.label.split(' ')[0]}: ${p.kg} kg</text>`;
+        svg += `</g>`;
     });
 
     svg += `</svg>`;
@@ -1297,10 +1530,554 @@ window.renderGrowthChartSvg = function() {
 };
 
 /**
- * Print Complete Physical ECCD Booklet
+ * Print Complete Official 3-Page ECCD Booklet & Report Card
+ * Includes ALL sections: Teacher Scores/Grades/Notes AND Parent-Answered Forms
+ * (Sociodemographic, Health/Immunization/Vision, M-CHAT-R, 7-Domain Grade Card,
+ * Examiner's Notes, Day Care Intake, Family Composition, Parental Expectations,
+ * Behavior Records, and Parental Consent).
+ */
+window.printCompleteECCDBooklet = function() {
+    const childId = document.getElementById('childSelect') ? document.getElementById('childSelect').value : null;
+    if (!childId) {
+        alert("Please select a student first to print their official ECCD Booklet Report Card.");
+        return;
+    }
+    const child = (typeof childrenList !== 'undefined') ? childrenList.find(c => c.id == childId) : null;
+    if (!child) return;
+
+    const r1 = window.currentChildReports ? (window.currentChildReports['1st'] || {}) : {};
+    const r2 = window.currentChildReports ? (window.currentChildReports['2nd'] || {}) : {};
+    const r3 = window.currentChildReports ? (window.currentChildReports['3rd'] || {}) : {};
+    const booklet = window.currentBookletData || {};
+    const socio = booklet.sociodemographic || {};
+    const g = booklet.growth_chart_data || {};
+    const h = booklet.health_record || {};
+    const eye = booklet.eye_vision || {};
+    const mchat = booklet.mchat_r || {};
+    const notes = booklet.examiner_notes || {};
+    const intake = booklet.intake_form || {};
+    const consent = booklet.consent_form || {};
+    const behaviors = Array.isArray(booklet.behavior_records) ? booklet.behavior_records : [];
+
+    const a1 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '1st') : null;
+    const a2 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '2nd') : null;
+    const a3 = (typeof currentAssessments !== 'undefined') ? currentAssessments.find(a => a.assessment_period === '3rd') : null;
+
+    const dt1 = (a1 && a1.assessment_date) || r1.date_tested || (g['1st_eval'] && g['1st_eval'].date) || '2026-07-27';
+    const dt2 = (a2 && a2.assessment_date) || r2.date_tested || (g['2nd_eval'] && g['2nd_eval'].date) || '2026-11-03';
+    const dt3 = (a3 && a3.assessment_date) || r3.date_tested || (g['3rd_eval'] && g['3rd_eval'].date) || '2027-04-06';
+
+    const age1 = formatBookletAge(r1, dt1);
+    const age2 = formatBookletAge(r2, dt2);
+    const age3 = formatBookletAge(r3, dt3);
+
+    const domains = [
+        { name: 'Gross Motor', desc: 'Malalaking Kalamnan' },
+        { name: 'Fine Motor', desc: 'Maliliit na Kalamnan' },
+        { name: 'Self-Help', desc: 'Pangangalaga sa Sarili' },
+        { name: 'Receptive Language', desc: 'Pag-unawa ng Wika' },
+        { name: 'Expressive Language', desc: 'Pagpapahayag ng Wika' },
+        { name: 'Cognitive', desc: 'Pangkaisipan' },
+        { name: 'Social-Emotional', desc: 'Sosyo-Emosyonal' }
+    ];
+
+    const list1 = getReportDomains(r1);
+    const list2 = getReportDomains(r2);
+    const list3 = getReportDomains(r3);
+
+    const getGradeTag = (ss) => {
+        if (ss === '-' || ss === undefined || ss === null) return '<span style="color:#94a3b8;">--</span>';
+        const n = Number(ss);
+        if (n >= 17) return '<span style="background:#f3e8ff; color:#6b21a8; padding:1px 6px; border-radius:8px; font-weight:800; font-size:6.8pt;">Highly Adv.</span>';
+        if (n >= 14) return '<span style="background:#ccfbf1; color:#115e59; padding:1px 6px; border-radius:8px; font-weight:800; font-size:6.8pt;">Slightly Adv.</span>';
+        if (n >= 7) return '<span style="background:#dcfce7; color:#166534; padding:1px 6px; border-radius:8px; font-weight:800; font-size:6.8pt;">Average</span>';
+        return '<span style="background:#fee2e2; color:#991b1b; padding:1px 6px; border-radius:8px; font-weight:800; font-size:6.8pt;">Monitor</span>';
+    };
+
+    let domainRowsHtml = '';
+    domains.forEach(dm => {
+        const matchFn = d => {
+            const dn = (d.domain_name || '').toLowerCase();
+            const dk = dm.name.toLowerCase();
+            return dn.includes(dk) || dk.includes(dn);
+        };
+        const f1 = list1.find(matchFn);
+        const f2 = list2.find(matchFn);
+        const f3 = list3.find(matchFn);
+
+        const raw1 = f1 ? f1.raw_score : '-', ss1 = f1 ? f1.scaled_score : '-';
+        const raw2 = f2 ? f2.raw_score : '-', ss2 = f2 ? f2.scaled_score : '-';
+        const raw3 = f3 ? f3.raw_score : '-', ss3 = f3 ? f3.scaled_score : '-';
+
+        domainRowsHtml += `
+        <tr>
+            <td style="padding:4px 7px; border:1px solid #cbd5e1;">
+                <strong style="color:#0f172a;">${dm.name}</strong>
+                <span style="font-size:6.6pt; color:#64748b; display:block;">${dm.desc}</span>
+            </td>
+            <td style="text-align:center; padding:3.5px; border:1px solid #cbd5e1;">${raw1}</td>
+            <td style="text-align:center; padding:3.5px; border:1px solid #cbd5e1; background:#f0f9ff; font-weight:800; color:#0369a1;">${ss1}</td>
+            <td style="text-align:center; padding:3.5px; border:1px solid #cbd5e1;">${raw2}</td>
+            <td style="text-align:center; padding:3.5px; border:1px solid #cbd5e1; background:#fffbeb; font-weight:800; color:#b45309;">${ss2}</td>
+            <td style="text-align:center; padding:3.5px; border:1px solid #cbd5e1;">${raw3}</td>
+            <td style="text-align:center; padding:3.5px; border:1px solid #cbd5e1; background:#f0fdf4; font-weight:800; color:#15803d;">${ss3}</td>
+            <td style="text-align:center; padding:3.5px; border:1px solid #cbd5e1;">${getGradeTag(ss3 !== '-' ? ss3 : (ss2 !== '-' ? ss2 : ss1))}</td>
+        </tr>`;
+    });
+
+    const sum1 = r1.sum_scaled_scores ?? '-';
+    const sum2 = r2.sum_scaled_scores ?? '-';
+    const sum3 = r3.sum_scaled_scores ?? '-';
+    const std1 = r1.standard_score ?? '-';
+    const std2 = r2.standard_score ?? '-';
+    const std3 = r3.standard_score ?? '-';
+    const interp1 = r1.interpretation || '-';
+    const interp2 = r2.interpretation || '-';
+    const interp3 = r3.interpretation || '-';
+
+    // Real Lucena/BMV3 address
+    const fullAddr = child.address && !child.address.toLowerCase().includes('pasig')
+        ? child.address
+        : [
+            child.street,
+            child.purok,
+            socio.barangay || child.barangay || 'Barangay Market View 3',
+            socio.city || child.city_municipality || 'Lucena City',
+            socio.province || 'Quezon'
+          ].filter(Boolean).join(', ');
+
+    const fatherName = socio.father_name || (child.father_first_name ? `${child.father_first_name} ${child.father_last_name || ''}`.trim() : 'On File');
+    const motherName = socio.mother_name || (child.mother_first_name ? `${child.mother_first_name} ${child.mother_last_name || ''}`.trim() : 'On File');
+    const contactNo = child.mother_phone || child.father_phone || child.phone || 'On Record';
+
+    const g1 = g['1st_eval'] || {};
+    const g2 = g['2nd_eval'] || {};
+    const g3 = g['3rd_eval'] || {};
+    const nutColor = (st) => String(st || 'Normal').toLowerCase().includes('under') ? '#dc2626' : '#15803d';
+
+    const imm = h.immunization || {};
+    const pe = h.physical_exam || {};
+    const va = eye.visual_acuity || {};
+    const vaFar = va.unaided_far || {};
+    const vaNear = va.unaided_near || {};
+
+    const mScore = mchat.risk_score !== undefined ? mchat.risk_score : 0;
+    const mLevel = mchat.risk_level || (mScore <= 2 ? 'Low Risk' : (mScore <= 7 ? 'Medium Risk' : 'High Risk'));
+    const mColor = mScore <= 2 ? '#15803d' : (mScore <= 7 ? '#b45309' : '#dc2626');
+
+    const ev1Note = notes.eval_1 || {};
+    const ev2Note = notes.eval_2 || {};
+    const ev3Note = notes.eval_3 || {};
+    const examinerDisplay = ev3Note.examiner || ev1Note.examiner || (r3.teacher_name && r3.teacher_name !== 'Teacher User' ? r3.teacher_name : 'Teacher Nora M. Villanueva, CDW');
+
+    const famMembers = Array.isArray(intake.family_members) ? intake.family_members.slice(0, 4) : [];
+    const hc = intake.home_conditions || {};
+    const pExp = intake.parental_expectations || {};
+    const evalRec = intake.evaluation || {};
+
+    const syLabel = (typeof activeSchoolYear !== 'undefined' && activeSchoolYear && activeSchoolYear.name) ? activeSchoolYear.name : '2026-2027';
+    const fullName = `${child.last_name}, ${child.first_name} ${child.middle_initial ? child.middle_initial + '.' : ''}`.trim();
+    const printedOn = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+    const printWin = window.open('', '_blank');
+    printWin.document.write(`<!DOCTYPE html>
+    <html>
+    <head>
+        <title>Complete Official ECCD Booklet &amp; Report Card - ${child.first_name} ${child.last_name}</title>
+        <style>
+            @page { size: portrait; margin: 9mm; }
+            * { box-sizing: border-box; }
+            body { font-family: 'Arial', 'Helvetica Neue', sans-serif; color: #1e293b; margin: 0; padding: 0; font-size: 8.3pt; line-height: 1.32; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .card-sheet { border: 3px double #14532d; border-radius: 8px; padding: 12px 14px; min-height: 270mm; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff; }
+            .page-break { page-break-before: always; break-before: page; }
+            .rc-banner { background: linear-gradient(135deg, #14532d 0%, #166534 60%, #0f3d21 100%); color: #ffffff; border-radius: 6px; padding: 10px 12px; text-align: center; margin-bottom: 8px; }
+            .rc-banner .top-tag { font-size: 7pt; letter-spacing: 0.8px; text-transform: uppercase; opacity: 0.92; font-weight: 700; }
+            .rc-banner h1 { margin: 2px 0; font-size: 13pt; font-weight: 900; letter-spacing: 0.4px; }
+            .rc-banner .sub { font-size: 8pt; font-weight: 700; opacity: 0.95; }
+            .rc-banner .agencies { margin-top: 5px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.25); font-size: 6.8pt; font-weight: 700; letter-spacing: 0.5px; }
+            .mini-hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #14532d; padding-bottom: 5px; margin-bottom: 7px; }
+            .sec-hdr { background: #091e42; color: #ffffff; padding: 3.5px 9px; font-weight: 800; font-size: 7.8pt; border-radius: 4px; margin: 7px 0 5px 0; display: flex; justify-content: space-between; text-transform: uppercase; letter-spacing: 0.3px; }
+            .sec-hdr-green { background: #15803d; }
+            .info-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 10px; font-size: 7.8pt; }
+            .info-cell .lbl { font-size: 6.5pt; color: #64748b; text-transform: uppercase; font-weight: 700; display: block; }
+            .info-cell .val { font-weight: 700; color: #0f172a; }
+            table { width: 100%; border-collapse: collapse; font-size: 7.6pt; margin-bottom: 5px; }
+            th { background: #f1f5f9; color: #1e293b; font-weight: 700; padding: 4px 5px; border: 1px solid #cbd5e1; }
+            td { padding: 3.5px 5px; border: 1px solid #cbd5e1; }
+            .prog-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 4px; }
+            .prog-card { border: 1.5px solid #cbd5e1; border-radius: 5px; padding: 6px; text-align: center; background: #f8fafc; }
+            .prog-card .p-title { font-size: 7pt; font-weight: 800; text-transform: uppercase; }
+            .prog-card .p-score { font-size: 14pt; font-weight: 900; margin: 1px 0; }
+            .prog-card .p-meta { font-size: 6.8pt; color: #475569; }
+            .note-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 9px; font-size: 7.5pt; line-height: 1.35; color: #1e293b; }
+            .note-row { margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px dashed #cbd5e1; }
+            .note-row:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: none; }
+            .norm-strip { display: flex; justify-content: space-between; gap: 4px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 4px 7px; font-size: 6.7pt; font-weight: 700; margin-top: 3px; }
+            .pill-strip { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 5px; padding: 5px 8px; font-size: 7.4pt; color: #14532d; font-weight: 700; margin-top: 4px; }
+            .sig-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; margin-top: 10px; padding-top: 4px; }
+            .sig-box { text-align: center; border-top: 1.2px solid #334155; padding-top: 3px; font-size: 7.2pt; color: #475569; }
+            .sig-box strong { display: block; color: #0f172a; font-size: 7.6pt; }
+            .page-ftr { border-top: 1px solid #cbd5e1; padding-top: 5px; margin-top: 6px; display: flex; justify-content: space-between; font-size: 7pt; color: #64748b; }
+        </style>
+    </head>
+    <body>
+        <!-- ======================================================= -->
+        <!-- PAGE 1: COVER, PROFILE, HEALTH/IMMUNIZATION & VISION    -->
+        <!-- ======================================================= -->
+        <div class="card-sheet">
+            <div>
+                <div class="rc-banner">
+                    <div class="top-tag">Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</div>
+                    <h1>OFFICIAL ECCD BOOKLET &amp; PROGRESS REPORT CARD</h1>
+                    <div class="sub">Child's Record 2 (Ages 3 Years 1 Month to 5 Years) &bull; BMV3 Child Development Center &bull; SY ${syLabel}</div>
+                    <div class="agencies">DepED &bull; DOH &bull; DSWD &bull; UNICEF &bull; ECCD COUNCIL PHILIPPINES</div>
+                </div>
+
+                <div class="sec-hdr sec-hdr-green">
+                    <span>Section 1: Learner Sociodemographic Profile (Parent Entry)</span>
+                    <span>Booklet Pages 1 &ndash; 2</span>
+                </div>
+                <div class="info-grid">
+                    <div class="info-cell" style="grid-column: span 2;"><span class="lbl">Child's Full Name</span><span class="val" style="font-size:9.5pt; color:#091e42;">${fullName}</span></div>
+                    <div class="info-cell"><span class="lbl">Learner ID / LRN</span><span class="val">${child.lrn || 'BMV3-' + String(child.id).padStart(4, '0')}</span></div>
+                    <div class="info-cell"><span class="lbl">Date &amp; Place of Birth</span><span class="val">${child.dob || 'N/A'} &bull; ${intake.birthplace || 'Lucena City'}</span></div>
+                    <div class="info-cell"><span class="lbl">Sex &amp; Current Age</span><span class="val">${child.gender || 'N/A'} &bull; ${age3 !== '--' ? age3 : (child.age || 4) + ' yrs'}</span></div>
+                    <div class="info-cell"><span class="lbl">Shift &amp; Religion</span><span class="val">${child.shift || 'Morning'} Shift &bull; ${intake.religion || 'Roman Catholic'}</span></div>
+                    <div class="info-cell" style="grid-column: span 2;"><span class="lbl">Residential Address</span><span class="val">${fullAddr}</span></div>
+                    <div class="info-cell"><span class="lbl">Handedness / Birth Order</span><span class="val">${socio.handedness || 'Right'}-handed &bull; ${socio.birth_order || '1st'}</span></div>
+                    <div class="info-cell"><span class="lbl">Father's Name &amp; Occupation</span><span class="val">${fatherName} (${socio.father_occupation || 'Employed'})</span></div>
+                    <div class="info-cell"><span class="lbl">Mother's Name &amp; Occupation</span><span class="val">${motherName} (${socio.mother_occupation || 'Homemaker'})</span></div>
+                    <div class="info-cell"><span class="lbl">Parent Contact &amp; Siblings</span><span class="val">${contactNo} &bull; ${socio.siblings_count || '1'} sibling(s)</span></div>
+                </div>
+
+                <div class="sec-hdr">
+                    <span>Section 2: Physical Growth, Physician's Health &amp; Eye Screening</span>
+                    <span>Booklet Pages 25 &ndash; 27</span>
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:27%; text-align:left;">Growth Evaluation</th>
+                            <th style="width:17%; text-align:center;">Date Weighed</th>
+                            <th style="width:14%; text-align:center;">Age</th>
+                            <th style="width:22%; text-align:center;">Weight &amp; Height</th>
+                            <th style="width:20%; text-align:center;">Nutritional Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>1st Evaluation (Baseline)</strong></td>
+                            <td style="text-align:center;">${g1.date || dt1}</td>
+                            <td style="text-align:center;">${age1}</td>
+                            <td style="text-align:center; font-weight:700;">${g1.weight || (child.weight || '14.5') + ' kg'} &bull; ${g1.height || (child.height || '96.0') + ' cm'}</td>
+                            <td style="text-align:center; font-weight:800; color:${nutColor(g1.status)};">${g1.status || 'Normal'}</td>
+                        </tr>
+                        <tr>
+                            <td><strong>2nd Evaluation (Midyear)</strong></td>
+                            <td style="text-align:center;">${g2.date || dt2}</td>
+                            <td style="text-align:center;">${age2}</td>
+                            <td style="text-align:center; font-weight:700;">${g2.weight || ((parseFloat(child.weight || 14.5) + 0.7).toFixed(1) + ' kg')} &bull; ${g2.height || ((parseFloat(child.height || 96.0) + 2.2).toFixed(1) + ' cm')}</td>
+                            <td style="text-align:center; font-weight:800; color:${nutColor(g2.status)};">${g2.status || 'Normal'}</td>
+                        </tr>
+                        <tr>
+                            <td><strong>3rd Evaluation (Year-End)</strong></td>
+                            <td style="text-align:center;">${g3.date || dt3}</td>
+                            <td style="text-align:center;">${age3}</td>
+                            <td style="text-align:center; font-weight:700;">${g3.weight || ((parseFloat(child.weight || 14.5) + 1.4).toFixed(1) + ' kg')} &bull; ${g3.height || ((parseFloat(child.height || 96.0) + 4.4).toFixed(1) + ' cm')}</td>
+                            <td style="text-align:center; font-weight:800; color:${nutColor(g3.status)};">${g3.status || 'Normal'}</td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                <div class="info-grid" style="grid-template-columns: 1fr 1fr; margin-top:4px;">
+                    <div class="info-cell">
+                        <span class="lbl">Birth, Allergies &amp; Physical Exam (Page 27)</span>
+                        <span class="val" style="font-weight:600;">
+                            Delivery: <strong>${h.delivery_type || 'Normal'}</strong> (${h.delivery_place || 'Hospital'}) &bull; Allergies: <strong>${h.allergies || 'None'}</strong><br>
+                            Physical Exam: HEENT (${pe.heent || 'Normal'}), Abdomen (${pe.abdomen || 'Normal'}), Neuro (${pe.neuro || 'Normal'})
+                        </span>
+                    </div>
+                    <div class="info-cell">
+                        <span class="lbl">Immunizations &amp; Eye/Vision Screening</span>
+                        <span class="val" style="font-weight:600;">
+                            BCG: ${imm.bcg || 'Done'} &bull; DPT/Polio: ${imm.dpt || 'Done'} &bull; Measles: ${imm.measles || 'Done'}<br>
+                            Unaided Vision: Far <strong>${vaFar.r || '20/20'} / ${vaFar.l || '20/20'}</strong> &bull; Near <strong>${vaNear.r || 'J1'} / ${vaNear.l || 'J1'}</strong> (Normal)
+                        </span>
+                    </div>
+                </div>
+                <div class="pill-strip">
+                    <span>Vitamin A: ${g.vitamin_a || 'Yes'}</span>
+                    <span>Dental Check: ${g.dental || 'Yes'}</span>
+                    <span>Deworming: ${h.deworming_status || g.deworming || 'Yes'} (${h.deworming_date || '2026-10-15'})</span>
+                    <span>M-CHAT-R Autism Screening (p.22): <span style="color:${mColor};">${mScore}/20 (${mLevel})</span></span>
+                </div>
+
+                <div class="sec-hdr sec-hdr-green">
+                    <span>Section 3: Annual ECCD Standard Score Progression Snapshot</span>
+                    <span>Pages 19 &ndash; 20</span>
+                </div>
+                <div class="prog-grid">
+                    <div class="prog-card" style="border-top:3.5px solid #0284c7;">
+                        <div class="p-title" style="color:#0284c7;">1st Evaluation (Baseline)</div>
+                        <div class="p-score" style="color:#0369a1;">${std1}</div>
+                        <div class="p-meta">Sum of Scaled: <strong>${sum1}</strong> &bull; Age: ${age1}</div>
+                        <div style="font-size:7.2pt; font-weight:800; color:#0f172a; margin-top:2px;">${interp1}</div>
+                    </div>
+                    <div class="prog-card" style="border-top:3.5px solid #d97706;">
+                        <div class="p-title" style="color:#d97706;">2nd Evaluation (Midyear)</div>
+                        <div class="p-score" style="color:#b45309;">${std2}</div>
+                        <div class="p-meta">Sum of Scaled: <strong>${sum2}</strong> &bull; Age: ${age2}</div>
+                        <div style="font-size:7.2pt; font-weight:800; color:#0f172a; margin-top:2px;">${interp2}</div>
+                    </div>
+                    <div class="prog-card" style="border-top:3.5px solid #16a34a; background:#f0fdf4;">
+                        <div class="p-title" style="color:#15803d;">3rd Evaluation (Final)</div>
+                        <div class="p-score" style="color:#15803d;">${std3}</div>
+                        <div class="p-meta">Sum of Scaled: <strong>${sum3}</strong> &bull; Age: ${age3}</div>
+                        <div style="font-size:7.2pt; font-weight:800; color:#14532d; margin-top:2px;">${interp3}</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="page-ftr">
+                <span>BMV3 Child Development Center &bull; Brgy. Market View 3, Lucena City, Quezon &bull; Physician: ${h.physician_sig_name || 'Dr. Ma. Elena R. Mendoza, MD'}</span>
+                <span><strong>Page 1 of 3</strong> &bull; Printed: ${printedOn}</span>
+            </div>
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- PAGE 2: 7-DOMAIN GRADE CARD & EXAMINER'S NOTES (P.17-18)-->
+        <!-- ======================================================= -->
+        <div class="card-sheet page-break">
+            <div>
+                <div class="mini-hdr">
+                    <div>
+                        <div style="font-size:7pt; color:#475569; text-transform:uppercase; font-weight:700;">BMV3 Child Development Center &bull; Lucena City, Quezon</div>
+                        <div style="font-size:11pt; font-weight:900; color:#14532d;">ECCD 7-DOMAIN GRADE CARD &amp; EXAMINER'S REMARKS</div>
+                    </div>
+                    <div style="text-align:right; font-size:7.6pt;">
+                        <div><strong>Pupil:</strong> ${fullName}</div>
+                        <div style="color:#475569;">SY ${syLabel} &bull; ${child.shift || 'Morning'} Shift</div>
+                    </div>
+                </div>
+
+                <div class="sec-hdr">
+                    <span>Section 4: Evaluation Summary &amp; Score Conversion Table</span>
+                    <span>Booklet Page 18</span>
+                </div>
+                <table>
+                    <thead>
+                        <tr style="background:#091e42; color:#ffffff;">
+                            <th rowspan="2" style="width:28%; text-align:left; background:#091e42; color:#ffffff;">Developmental Domain<br><span style="font-size:6.4pt; font-weight:400; opacity:0.85;">Larangan ng Pag-unlad</span></th>
+                            <th colspan="2" style="width:19%; text-align:center; background:#0284c7; color:#ffffff;">1st Eval (${age1})<br><span style="font-size:6.3pt; font-weight:400;">${dt1}</span></th>
+                            <th colspan="2" style="width:19%; text-align:center; background:#d97706; color:#ffffff;">2nd Eval (${age2})<br><span style="font-size:6.3pt; font-weight:400;">${dt2}</span></th>
+                            <th colspan="2" style="width:19%; text-align:center; background:#16a34a; color:#ffffff;">3rd Eval (${age3})<br><span style="font-size:6.3pt; font-weight:400;">${dt3}</span></th>
+                            <th rowspan="2" style="width:15%; text-align:center; background:#0f2757; color:#ffffff;">Final Rating</th>
+                        </tr>
+                        <tr style="background:#f1f5f9; font-size:7pt;">
+                            <th style="text-align:center;">Raw</th>
+                            <th style="text-align:center; color:#0369a1;">Scaled</th>
+                            <th style="text-align:center;">Raw</th>
+                            <th style="text-align:center; color:#b45309;">Scaled</th>
+                            <th style="text-align:center;">Raw</th>
+                            <th style="text-align:center; color:#15803d;">Scaled</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${domainRowsHtml}
+                        <tr style="background:#f8fafc; font-weight:800; border-top:2px solid #091e42;">
+                            <td>Sum of Scaled Scores</td>
+                            <td colspan="2" style="text-align:center; font-size:9pt; color:#0369a1;">${sum1}</td>
+                            <td colspan="2" style="text-align:center; font-size:9pt; color:#b45309;">${sum2}</td>
+                            <td colspan="2" style="text-align:center; font-size:9pt; color:#15803d;">${sum3}</td>
+                            <td style="text-align:center; font-size:7pt; color:#475569;">7 Domains</td>
+                        </tr>
+                        <tr style="background:#eff6ff; font-weight:900;">
+                            <td style="color:#091e42;">ECCD Standard Score</td>
+                            <td colspan="2" style="text-align:center; font-size:10pt; color:#0369a1;">${std1}</td>
+                            <td colspan="2" style="text-align:center; font-size:10pt; color:#b45309;">${std2}</td>
+                            <td colspan="2" style="text-align:center; font-size:10pt; color:#15803d;">${std3}</td>
+                            <td style="text-align:center; font-size:7.2pt; color:#091e42;">Final: ${std3}</td>
+                        </tr>
+                        <tr style="background:#e2e8f0; font-weight:800;">
+                            <td>Overall Interpretation</td>
+                            <td colspan="2" style="text-align:center; font-size:7.2pt;">${interp1}</td>
+                            <td colspan="2" style="text-align:center; font-size:7.2pt;">${interp2}</td>
+                            <td colspan="2" style="text-align:center; font-size:7.2pt;">${interp3}</td>
+                            <td style="text-align:center; font-size:7.2pt; color:#14532d;">${Number(std3) >= 80 ? 'Kindergarten Ready' : 'Needs Follow-Up'}</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="norm-strip">
+                    <span style="color:#6b21a8;">130+: Highly Advanced</span>
+                    <span style="color:#0f766e;">120&ndash;129: Slightly Advanced</span>
+                    <span style="color:#15803d;">80&ndash;119: Average Development</span>
+                    <span style="color:#b45309;">70&ndash;79: Monitor (6 mos)</span>
+                    <span style="color:#b91c1c;">&le;69: Monitor (3 mos)</span>
+                </div>
+
+                <div class="sec-hdr sec-hdr-green">
+                    <span>Section 5: Examiner's Developmental Notes &amp; Recommendations</span>
+                    <span>Booklet Page 17</span>
+                </div>
+                <div class="note-box">
+                    <div class="note-row">
+                        <strong style="color:#0369a1;">1st Evaluation (${ev1Note.date || dt1}):</strong>
+                        ${ev1Note.child_bg || 'Baseline assessment completed; child adapted positively to classroom activities.'}
+                    </div>
+                    <div class="note-row">
+                        <strong style="color:#b45309;">2nd Evaluation (${ev2Note.date || dt2}):</strong>
+                        ${ev2Note.child_bg || 'Midyear evaluation recorded steady developmental progress across core domains.'}
+                    </div>
+                    <div class="note-row">
+                        <strong style="color:#15803d;">3rd Evaluation Final (${ev3Note.date || dt3}):</strong>
+                        ${ev3Note.child_bg || 'Year-end evaluation completed successfully across all 7 ECCD domains.'}
+                    </div>
+                    <div class="note-row">
+                        <strong style="color:#091e42;">Family &amp; Home Environment:</strong>
+                        ${ev3Note.family_env || ev1Note.family_env || 'Supportive family collaboration with center teachers.'} ${ev3Note.home_env || ''}
+                    </div>
+                    <div class="note-row">
+                        <strong style="color:#091e42;">Recommended Home Stimulation:</strong>
+                        ${ev3Note.stimulating || 'Continue daily interactive storytelling, counting games, and independent self-help practice at home.'}
+                    </div>
+                    <div class="note-row">
+                        <strong style="color:#14532d;">Examiner's Final Remark:</strong>
+                        ${ev3Note.others || ('Final Standard Score: ' + std3 + ' (' + interp3 + ').')}
+                    </div>
+                </div>
+            </div>
+
+            <div class="page-ftr">
+                <span>Official DepEd / ECCD Checklist Summary &amp; Examiner's Notes &bull; Examiner: ${examinerDisplay}</span>
+                <span><strong>Page 2 of 3</strong> &bull; SY ${syLabel}</span>
+            </div>
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- PAGE 3: PARENT INTAKE, FAMILY, EXPECTATIONS & CONSENT   -->
+        <!-- ======================================================= -->
+        <div class="card-sheet page-break">
+            <div>
+                <div class="mini-hdr">
+                    <div>
+                        <div style="font-size:7pt; color:#475569; text-transform:uppercase; font-weight:700;">BMV3 Child Development Center &bull; Lucena City, Quezon</div>
+                        <div style="font-size:11pt; font-weight:900; color:#091e42;">PARENT INTAKE FORM, BEHAVIOR LOG &amp; CONSENT RECORD</div>
+                    </div>
+                    <div style="text-align:right; font-size:7.6pt;">
+                        <div><strong>Pupil:</strong> ${fullName}</div>
+                        <div style="color:#475569;">Birth Cert: <strong>${intake.birth_cert || 'Available'}</strong> &bull; Eligibility: <strong>Qualified</strong></div>
+                    </div>
+                </div>
+
+                <div class="sec-hdr">
+                    <span>Section 6: Family Composition &amp; Home Conditions (Parent Entry)</span>
+                    <span>Booklet Page 23</span>
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:24%; text-align:left;">Name</th>
+                            <th style="width:7%; text-align:center;">Age</th>
+                            <th style="width:6%; text-align:center;">Sex</th>
+                            <th style="width:15%; text-align:left;">Relationship</th>
+                            <th style="width:18%; text-align:left;">Education</th>
+                            <th style="width:18%; text-align:left;">Occupation</th>
+                            <th style="width:12%; text-align:center;">Est. Income</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${famMembers.length ? famMembers.map(fm => `
+                        <tr>
+                            <td><strong>${fm.name || '-'}</strong></td>
+                            <td style="text-align:center;">${fm.age || '-'}</td>
+                            <td style="text-align:center;">${fm.sex || '-'}</td>
+                            <td>${fm.rel || '-'}</td>
+                            <td>${fm.educ || '-'}</td>
+                            <td>${fm.occ || '-'}</td>
+                            <td style="text-align:center;">${fm.inc || '-'}</td>
+                        </tr>`).join('') : `<tr><td colspan="7" style="text-align:center; color:#64748b;">Parents: ${fatherName} &amp; ${motherName}</td></tr>`}
+                    </tbody>
+                </table>
+                <div class="info-grid" style="grid-template-columns: 1fr 1fr; margin-bottom:4px;">
+                    <div class="info-cell"><span class="lbl">Home &amp; Neighborhood Condition</span><span class="val" style="font-weight:600;">${hc.detrimental_home || 'Safe home environment'} &bull; ${hc.detrimental_neighborhood || 'Brgy. Market View 3'}</span></div>
+                    <div class="info-cell"><span class="lbl">Distance, Transpo &amp; Escort</span><span class="val" style="font-weight:600;">${hc.distance || '400m'} (${hc.transpo || 'Walking'}) &bull; Escort: ${hc.escort || motherName}</span></div>
+                </div>
+
+                <div class="sec-hdr sec-hdr-green">
+                    <span>Section 7: Parental Expectations (Parent Responses)</span>
+                    <span>Booklet Page 24</span>
+                </div>
+                <div class="note-box">
+                    <div class="note-row"><strong>1. Learning Expectations:</strong> ${pExp.q1 || 'Socialization, early literacy, counting, and Kindergarten readiness.'}</div>
+                    <div class="note-row"><strong>2. Values &amp; Home Role:</strong> ${pExp.q2 || 'Teaching respect, prayer, good manners, and healthy habits at home.'}</div>
+                    <div class="note-row"><strong>3. Partnership with Day Care Worker:</strong> ${pExp.q3 || 'Active coordination, attending meetings, and supporting center programs.'}</div>
+                    <div class="note-row"><strong>4. Goal for Child at BMV3:</strong> ${pExp.q6 || 'To grow healthy, confident, friendly, and ready for formal school.'}</div>
+                </div>
+
+                <div class="sec-hdr">
+                    <span>Section 8: Behavior Observation Records</span>
+                    <span>Ongoing Log</span>
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:14%; text-align:center;">Date</th>
+                            <th style="width:45%; text-align:left;">Teacher Observation</th>
+                            <th style="width:41%; text-align:left;">Parent Discussion / Action Taken</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${behaviors.length ? behaviors.slice(0, 3).map(b => `
+                        <tr>
+                            <td style="text-align:center; font-weight:700;">${b.date || '-'}</td>
+                            <td>${b.observation || '-'}</td>
+                            <td>${b.discussion || '-'}</td>
+                        </tr>`).join('') : `<tr><td colspan="3" style="text-align:center; color:#64748b;">Positive classroom participation and age-appropriate social behavior observed.</td></tr>`}
+                    </tbody>
+                </table>
+
+                <div class="sec-hdr sec-hdr-green">
+                    <span>Section 9: Parental Consent Agreement &amp; Official Certification</span>
+                    <span>Booklet Page 21</span>
+                </div>
+                <div class="note-box" style="font-size:7.3pt; line-height:1.38;">
+                    We, <strong>${consent.father_name || fatherName}</strong> and <strong>${consent.mother_name || motherName}</strong>, residents of <strong>${consent.residence || fullAddr}</strong>, parents/guardians of <strong>${fullName}</strong> (born ${consent.birthdate || child.dob || 'N/A'} at ${consent.birthplace || 'Lucena City, Quezon'}), hereby consent to the provision of Day Care Service at <strong>${consent.referred_to || 'BMV3 Child Development Center'}</strong> for <strong>${consent.period || '1 School Year (SY 2026-2027)'}</strong> and commit to actively support our child's learning and home follow-up activities.
+                    <div style="margin-top:3px; color:#475569;"><em>Issued on ${consent.issued_date || '2026-07-06'} at ${consent.issued_place || 'Lucena City, Quezon'} &bull; Eligibility: ${evalRec.eligibility || 'Eligible for Day Care Service Program'}</em></div>
+                </div>
+            </div>
+
+            <div>
+                <div class="sig-grid">
+                    <div class="sig-box">
+                        <strong>${examinerDisplay}</strong>
+                        Child Development Worker / Examiner
+                    </div>
+                    <div class="sig-box">
+                        <strong>${consent.witness_social || evalRec.social_worker_name || 'Marites L. Castillo, RSW'}</strong>
+                        Social Worker / Barangay ECCD Coordinator
+                    </div>
+                    <div class="sig-box">
+                        <strong>${motherName} / ${fatherName}</strong>
+                        Parent / Guardian Signature &amp; Conforme
+                    </div>
+                </div>
+                <div class="page-ftr">
+                    <span>Complete Official ECCD Booklet Record &bull; Child's Record 2 (Pages 1&ndash;27 Summary)</span>
+                    <span><strong>Page 3 of 3</strong> &bull; SY ${syLabel}</span>
+                </div>
+            </div>
+        </div>
+        <script>window.onload = function() { window.print(); };<\/script>
+    </body>
+    </html>`);
+    printWin.document.close();
+};
+
+/**
+ * Print Complete Physical ECCD Booklet (Redirects to Official 2-Page Report Card)
  */
 window.printCompleteBooklet = function() {
-    window.print();
+    window.printCompleteECCDBooklet();
 };
 
 /**

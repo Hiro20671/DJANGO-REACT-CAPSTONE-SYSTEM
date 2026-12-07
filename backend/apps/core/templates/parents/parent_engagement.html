@@ -869,9 +869,10 @@
         Promise.all([
             fetch('/api/parent/history/').then(res => res.json()),
             fetch('/api/no-class-days/').then(res => res.json()),
-            fetch('/api/parents/').then(res => res.json())
+            fetch('/api/parents/').then(res => res.json()),
+            fetch('/api/engagement/', { cache: 'no-store' }).then(res => res.ok ? res.json() : []).catch(() => [])
         ])
-            .then(([data, noClassData, parentsData]) => {
+            .then(([data, noClassData, parentsData, dbEngagements]) => {
                 if(data.detail || !data.child) {
                     document.getElementById('messages-container').innerHTML = `<div class="empty-state"><h3>No Child Linked.</h3><p>Please contact the teacher to link your child to this account.</p></div>`;
                     throw new Error("No child linked");
@@ -891,7 +892,8 @@
                 parentsMaster = parentsData.filter(p => p.id !== myParentProfileId);
                 
                 // Prefill absence date to today's date
-                document.getElementById('abs-date').value = new Date().toISOString().split('T')[0];
+                const _now = new Date();
+                document.getElementById('abs-date').value = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
 
                 // Configure child selector dropdown if parent has multiple children
                 let childSelectContainer = document.getElementById('child-selector-container');
@@ -903,7 +905,7 @@
                     childSelectContainer.style.display = 'none';
                 }
 
-                renderInbox(data, noClassData);
+                renderInbox(data, noClassData, Array.isArray(dbEngagements) ? dbEngagements : []);
                 renderParentChat();
                 renderP2PInbox();
             })
@@ -912,15 +914,40 @@
             });
     }
 
-    function renderInbox(history, noClassData) {
+    function renderInbox(history, noClassData, dbEngagements = []) {
         let container = document.getElementById('messages-container');
         let html = '';
         let totalReports = 0;
         
         let reportsDB = JSON.parse(localStorage.getItem('bmv3_reports')) || {};
         
-        // Gather reports for all associated children
+        // Gather reports from BOTH real backend DB (/api/engagement/) and localStorage
         let allReports = [];
+
+        (dbEngagements || []).forEach(rec => {
+            const beh = String(rec.behavior || 'Teacher Notice');
+            if (beh.toLowerCase() === 'parent message') return;
+            const chObj = myChildren.find(c => Number(c.id) === Number(rec.child));
+            const chName = chObj ? `${chObj.first_name} ${chObj.last_name}` : myChildName;
+            let title = `Teacher Update: ${beh}`;
+            if (beh.toLowerCase().includes('eccd') || beh.toLowerCase().includes('remind')) {
+                title = "URGENT: Please Complete ECCD Booklet (Child's Record 2)";
+            } else if (beh.toLowerCase().includes('digest')) {
+                title = "Weekly Performance Digest";
+            } else if (beh.toLowerCase().includes('broadcast')) {
+                title = "URGENT ANNOUNCEMENT";
+            } else if (beh.toLowerCase().includes('message')) {
+                title = "Direct Message from Teacher";
+            }
+            allReports.push({
+                title: title,
+                date: rec.date || 'Recent',
+                body: rec.notes || 'Official update from BMV3 Child Development Center.',
+                childId: rec.child,
+                childName: chName
+            });
+        });
+
         myChildren.forEach(child => {
             let childReports = reportsDB[child.id] || [];
             childReports.forEach(rep => {
@@ -1246,6 +1273,27 @@
         });
 
         localStorage.setItem('bmv3_chat_messages', JSON.stringify(chatDB));
+
+        // Persist parent message to real Django database so Teacher gets live real-time bell alert
+        if (myChildId) {
+            try {
+                const ymd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                fetch('/api/engagement/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCookie('csrftoken')
+                    },
+                    body: JSON.stringify({
+                        child: Number(myChildId),
+                        date: ymd,
+                        behavior: 'Parent Message',
+                        notes: text
+                    })
+                });
+            } catch (e) { console.error(e); }
+        }
+
         inputField.value = '';
         renderParentChat(true);
     }

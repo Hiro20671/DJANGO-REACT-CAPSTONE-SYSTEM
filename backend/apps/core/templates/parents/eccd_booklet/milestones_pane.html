@@ -484,6 +484,10 @@
             window.currentChildReports = reports;
 
             renderDomainCards();
+            if (typeof renderPage18Table === 'function') renderPage18Table();
+            if (typeof renderPage19Graph === 'function') renderPage19Graph();
+            if (typeof renderPage20Graph === 'function') renderPage20Graph();
+            if (typeof renderGrowthChartSvg === 'function') renderGrowthChartSvg();
         } catch (e) {
             console.error('Error loading milestones:', e);
         }

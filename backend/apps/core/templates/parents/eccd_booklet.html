@@ -391,6 +391,8 @@
             allergies: "{{ c.allergies|default:''|escapejs }}",
             city_municipality: "{{ c.city_municipality|default:'Lucena City'|escapejs }}",
             barangay: "{{ c.barangay|default:''|escapejs }}",
+            weight: {{ c.weight|default:14.8 }},
+            height: {{ c.height|default:98.0 }},
             father_first_name: "{{ c.father_first_name|default:''|escapejs }}",
             father_last_name: "{{ c.father_last_name|default:''|escapejs }}",
             mother_first_name: "{{ c.mother_first_name|default:''|escapejs }}",
@@ -447,11 +449,13 @@
             if (typeof renderDomainCards === 'function') renderDomainCards();
         }
 
-        // Re-render graphs if switching to summary
+        // Re-render graphs if switching to summary or health
         if (tabKey === 'summary') {
             if (typeof renderPage18Table === 'function') renderPage18Table();
             if (typeof renderPage19Graph === 'function') renderPage19Graph();
             if (typeof renderPage20Graph === 'function') renderPage20Graph();
+        } else if (tabKey === 'health') {
+            if (typeof renderGrowthChartSvg === 'function') renderGrowthChartSvg();
         }
     }
 
@@ -494,5 +498,5 @@
     });
 </script>
 
-<script src="{% static 'core/js/eccd_booklet.js' %}"></script>
+<script src="{% static 'core/js/eccd_booklet.js' %}?v=20261207c"></script>
 {% endblock %}

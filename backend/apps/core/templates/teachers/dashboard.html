@@ -644,6 +644,10 @@
                     <div style="font-size: 0.82rem; color: #64748b; margin-top: 2px;">Pupils enrolled in the current school year with assigned class shifts (10 pupils per page)</div>
                 </div>
                 <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                    <div style="position:relative; min-width:210px;">
+                        <i class="fa-solid fa-magnifying-glass" style="position:absolute; left:11px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:0.8rem;"></i>
+                        <input type="text" id="dashStudentSearch" placeholder="Search pupil name..." oninput="dashCohortPage = 1; renderCohortTable();" style="width:100%; box-sizing:border-box; padding:6px 12px 6px 32px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.82rem; outline:none; background:var(--bg-card, #fff); color:var(--text-primary, #0f172a);">
+                    </div>
                     <div style="display:inline-flex; background:var(--btn-neutral-bg, #f1f5f9); padding:3px; border-radius:8px; gap:4px;">
                         <button type="button" id="dashShiftAll" onclick="setDashShift('all')" style="padding:5px 12px; border-radius:6px; border:none; font-weight:700; font-size:0.8rem; cursor:pointer; background:#063970; color:white; transition:0.2s;">All</button>
                         <button type="button" id="dashShiftMorning" onclick="setDashShift('Morning')" style="padding:5px 12px; border-radius:6px; border:none; font-weight:700; font-size:0.8rem; cursor:pointer; background:transparent; color:#64748b; transition:0.2s;"><i class="fa-solid fa-sun" style="color:#eab308; margin-right:4px;"></i> Morning (AM)</button>
@@ -895,6 +899,10 @@
         let filtered = cachedCohortStudents;
         if (dashShiftFilter !== 'all') {
             filtered = filtered.filter(c => (c.shift || 'Morning').toLowerCase() === dashShiftFilter.toLowerCase());
+        }
+        const dashQuery = (document.getElementById('dashStudentSearch')?.value || '').trim().toLowerCase();
+        if (dashQuery) {
+            filtered = filtered.filter(c => `${c.first_name || ''} ${c.last_name || ''} ${c.last_name || ''}, ${c.first_name || ''}`.toLowerCase().includes(dashQuery));
         }
 
         if (filtered.length === 0) {

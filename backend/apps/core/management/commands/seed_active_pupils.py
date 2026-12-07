@@ -1397,6 +1397,10 @@ class Command(BaseCommand):
                     }
                 )
 
+        # Synchronize rich score-linked ECCD Booklets (Examiner's Notes, Growth Chart, M-CHAT-R)
+        from django.core.management import call_command
+        call_command('sync_eccd_booklets')
+
         self.stdout.write(self.style.SUCCESS("=" * 80))
         self.stdout.write(self.style.SUCCESS("  SUCCESSFULLY SEEDED ACTIVE SCHOOL YEAR 2026-2027!"))
         self.stdout.write(self.style.SUCCESS(f"  Total Enrolled Pupils: {Child.objects.filter(school_year=active_sy).count()}"))

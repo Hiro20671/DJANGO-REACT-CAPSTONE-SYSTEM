@@ -430,8 +430,14 @@
                 </div>
             </div>
 
-            <div id="shift-count-badge" style="font-size:0.82rem; color:#475569; margin-bottom:14px; padding:8px 12px; background:#fff; border-radius:8px; border:1px solid #e2e8f0; display:block;">
-                Loading students...
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+                <div id="shift-count-badge" style="font-size:0.82rem; color:#475569; padding:8px 12px; background:#fff; border-radius:8px; border:1px solid #e2e8f0; flex:1; min-width:220px;">
+                    Loading students...
+                </div>
+                <div style="position:relative; min-width:240px;">
+                    <i class="fa-solid fa-magnifying-glass" style="position:absolute; left:11px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:0.82rem;"></i>
+                    <input type="text" id="dailyChecklistSearch" placeholder="Search pupil in register..." oninput="checklistModalPage = 1; if (selectedDateKey) renderChecklistForDate(selectedDateKey);" style="width:100%; box-sizing:border-box; padding:8px 12px 8px 34px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.84rem; background:#fff; color:#0f172a; outline:none;">
+                </div>
             </div>
 
             <div class="student-list" id="daily-checklist-container">
@@ -447,8 +453,12 @@
         <div class="tab" id="tab-alerts" onclick="switchTab('alerts')">Alerts Only</div>
     </div>
     
-    <!-- Overview Shift Filter -->
-    <div style="display:flex; align-items:center; gap:6px;">
+    <!-- Overview Shift Filter + Search -->
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div style="position:relative; min-width:220px;">
+            <i class="fa-solid fa-magnifying-glass" style="position:absolute; left:10px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:0.8rem;"></i>
+            <input type="text" id="overviewAttendanceSearch" placeholder="Search child name..." oninput="overviewAllPage = 1; overviewAlertsPage = 1; renderOverview();" style="width:100%; box-sizing:border-box; padding:6px 12px 6px 32px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.82rem; background:#fff; color:#0f172a; outline:none;">
+        </div>
         <span style="font-size:0.8rem; color:#64748b; font-weight:600;">Filter Overview:</span>
         <button type="button" id="btn-overview-shift-all" onclick="setOverviewShift('All')" style="border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px; font-weight:700; font-size:0.78rem; cursor:pointer; background:#063970; color:#fff;">All</button>
         <button type="button" id="btn-overview-shift-morning" onclick="setOverviewShift('Morning')" style="border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px; font-weight:700; font-size:0.78rem; cursor:pointer; background:transparent; color:#64748b;">Morning</button>
@@ -644,7 +654,14 @@
     }
 
     const datePicker = document.getElementById('attendanceDate');
-    datePicker.value = new Date().toISOString().split('T')[0];
+    function formatLocalYMD(dt) {
+        const y = dt.getFullYear();
+        const m = String(dt.getMonth() + 1).padStart(2, '0');
+        const day = String(dt.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
+    datePicker.value = formatLocalYMD(new Date());
     
     let tempSelections = {};
 
@@ -1140,10 +1157,14 @@
             container.innerHTML = fridayBannerHtml;
         }
 
-        // Filter students by currentChecklistShift
+        // Filter students by currentChecklistShift + search query
         let filteredStudents = studentsMaster;
         if (currentChecklistShift !== 'All') {
             filteredStudents = studentsMaster.filter(st => (st.shift || 'Morning') === currentChecklistShift);
+        }
+        const dailySearchQ = (document.getElementById('dailyChecklistSearch')?.value || '').trim().toLowerCase();
+        if (dailySearchQ) {
+            filteredStudents = filteredStudents.filter(st => `${st.first_name || ''} ${st.last_name || ''} ${st.last_name || ''}, ${st.first_name || ''}`.toLowerCase().includes(dailySearchQ));
         }
 
         const shiftCountBadge = document.getElementById('shift-count-badge');
@@ -1257,6 +1278,10 @@
         let filteredStudents = studentsMaster;
         if (currentOverviewShift !== 'All') {
             filteredStudents = studentsMaster.filter(st => (st.shift || 'Morning') === currentOverviewShift);
+        }
+        const overviewSearchQ = (document.getElementById('overviewAttendanceSearch')?.value || '').trim().toLowerCase();
+        if (overviewSearchQ) {
+            filteredStudents = filteredStudents.filter(st => `${st.first_name || ''} ${st.last_name || ''} ${st.last_name || ''}, ${st.first_name || ''}`.toLowerCase().includes(overviewSearchQ));
         }
 
         let totalDates = Object.keys(window.mockDatabase || {}).length || 5; 
@@ -1898,7 +1923,7 @@
 
     // PRINT REPORT 1: DAILY ATTENDANCE REPORT
     function printDailyAttendanceReport() {
-        const date = datePicker.value || new Date().toISOString().split('T')[0];
+        const date = datePicker.value || formatLocalYMD(new Date());
         const dateObj = new Date(date + 'T00:00:00');
         const formattedDate = dateObj.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
         
@@ -1990,8 +2015,8 @@
         </head>
         <body>
             <div class="report-header">
-                <h4>Republic of the Philippines &bull; City of Pasig &bull; Barangay Maybunga</h4>
-                <h2>BMV3 CHILD CARE MANAGEMENT SYSTEM</h2>
+                <h4>Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</h4>
+                <h2>BMV3 CHILD DEVELOPMENT CENTER</h2>
                 <h3>OFFICIAL DAILY ATTENDANCE REGISTER</h3>
             </div>
             
@@ -2072,7 +2097,7 @@
 
     // PRINT REPORT 2: WEEKLY ATTENDANCE MATRIX REPORT
     function printWeeklyAttendanceReport() {
-        const curDate = new Date((datePicker.value || new Date().toISOString().split('T')[0]) + 'T00:00:00');
+        const curDate = new Date((datePicker.value || formatLocalYMD(new Date())) + 'T00:00:00');
         const dayOfWeek = curDate.getDay();
         const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
         const monDate = new Date(curDate);
@@ -2082,7 +2107,7 @@
         for (let i = 0; i < 5; i++) {
             const d = new Date(monDate);
             d.setDate(monDate.getDate() + i);
-            weekDays.push(d.toISOString().split('T')[0]);
+            weekDays.push(formatLocalYMD(d));
         }
 
         function buildWeeklyRows(list, shift) {
@@ -2095,7 +2120,9 @@
                     if (window.mockDatabase && window.mockDatabase[wDate] && window.mockDatabase[wDate][st.id]) {
                         rec = window.mockDatabase[wDate][st.id][shift] || window.mockDatabase[wDate][st.id]['_latest'];
                     }
-                    if (rec) {
+                    if (dIdx === 4 && !rec) {
+                        dayCells += `<td style="text-align:center; padding:4px; border:1px solid #cbd5e1; background:#f8fafc; color:#94a3b8; font-size:7.5pt; font-style:italic;">No Class</td>`;
+                    } else if (rec) {
                         const stL = String(rec.status).toLowerCase();
                         if (stL === 'present') {
                             pCnt++;
@@ -2106,17 +2133,16 @@
                         } else if (stL === 'absent') {
                             aCnt++;
                             dayCells += `<td style="text-align:center; padding:4px; border:1px solid #cbd5e1; color:#b91c1c; font-weight:800;">✗</td>`;
+                        } else {
+                            dayCells += `<td style="text-align:center; padding:4px; border:1px solid #cbd5e1; color:#94a3b8;">-</td>`;
                         }
                     } else {
-                        if (dIdx === 4) {
-                            dayCells += `<td style="text-align:center; padding:4px; border:1px solid #cbd5e1; color:#94a3b8; font-size:8pt;">-</td>`;
-                        } else {
-                            dayCells += `<td style="text-align:center; padding:4px; border:1px solid #cbd5e1; color:#cbd5e1;">-</td>`;
-                        }
+                        dayCells += `<td style="text-align:center; padding:4px; border:1px solid #cbd5e1; color:#cbd5e1;">-</td>`;
                     }
                 });
-                const totalSchoolDays = 4;
-                const rate = Math.round((pCnt / totalSchoolDays) * 100);
+                const loggedDays = pCnt + lCnt + aCnt;
+                const totalSchoolDays = loggedDays > 0 ? loggedDays : 4;
+                const rate = Math.round(((pCnt + lCnt) / totalSchoolDays) * 100);
 
                 rowsHtml += `
                 <tr>
@@ -2124,6 +2150,7 @@
                     <td style="padding:5px 8px; border:1px solid #cbd5e1; font-weight:600;">${st.last_name}, ${st.first_name}</td>
                     ${dayCells}
                     <td style="text-align:center; padding:5px; border:1px solid #cbd5e1; font-weight:700; color:#15803d;">${pCnt}</td>
+                    <td style="text-align:center; padding:5px; border:1px solid #cbd5e1; font-weight:700; color:#b45309;">${lCnt}</td>
                     <td style="text-align:center; padding:5px; border:1px solid #cbd5e1; font-weight:700; color:#b91c1c;">${aCnt}</td>
                     <td style="text-align:center; padding:5px; border:1px solid #cbd5e1; font-weight:800; color:#063970;">${rate}%</td>
                 </tr>`;
@@ -2158,11 +2185,11 @@
         </head>
         <body>
             <div class="report-header">
-                <h4>Republic of the Philippines &bull; City of Pasig &bull; Barangay Maybunga</h4>
-                <h2>BMV3 CHILD CARE MANAGEMENT SYSTEM</h2>
-                <h3>WEEKLY ATTENDANCE CONSOLIDATION REGISTER (MON–THU / FRI)</h3>
+                <h4>Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</h4>
+                <h2>BMV3 CHILD DEVELOPMENT CENTER</h2>
+                <h3>WEEKLY ATTENDANCE CONSOLIDATION REGISTER (MON–THU; NO CLASS FRIDAYS)</h3>
                 <div style="font-size:9pt; color:#475569; margin-top:3px;">
-                    Inclusive Dates: <strong>${weekDays[0]}</strong> to <strong>${weekDays[4]}</strong> &bull; School Year 2026-2027 &bull; Regular Schedule: Monday to Thursday
+                    Inclusive Dates: <strong>${weekDays[0]} (Mon)</strong> to <strong>${weekDays[4]} (Fri)</strong> &bull; School Year 2026-2027 &bull; Regular Classes: Monday to Thursday &bull; Legend: ✓ Present, L Late, ✗ Absent
                 </div>
             </div>
 
@@ -2171,15 +2198,16 @@
                 <thead>
                     <tr>
                         <th style="width:4%; text-align:center;">#</th>
-                        <th style="width:30%; text-align:left;">Pupil Full Name</th>
+                        <th style="width:28%; text-align:left;">Pupil Full Name</th>
                         <th style="width:9%; text-align:center;">Mon (${weekDays[0].slice(5)})</th>
                         <th style="width:9%; text-align:center;">Tue (${weekDays[1].slice(5)})</th>
                         <th style="width:9%; text-align:center;">Wed (${weekDays[2].slice(5)})</th>
                         <th style="width:9%; text-align:center;">Thu (${weekDays[3].slice(5)})</th>
-                        <th style="width:9%; text-align:center;">Fri (${weekDays[4].slice(5)})</th>
-                        <th style="width:7%; text-align:center;">Pres</th>
-                        <th style="width:7%; text-align:center;">Abs</th>
-                        <th style="width:8%; text-align:center;">Rate</th>
+                        <th style="width:9%; text-align:center; background:#f8fafc; color:#64748b;">Fri (${weekDays[4].slice(5)})<br><span style="font-size:7pt; font-weight:600;">(No Class)</span></th>
+                        <th style="width:5.5%; text-align:center;">Pres</th>
+                        <th style="width:5.5%; text-align:center;">Late</th>
+                        <th style="width:5.5%; text-align:center;">Abs</th>
+                        <th style="width:6.5%; text-align:center;">Rate</th>
                     </tr>
                 </thead>
                 <tbody>${mWeeklyHtml}</tbody>
@@ -2190,15 +2218,16 @@
                 <thead>
                     <tr>
                         <th style="width:4%; text-align:center;">#</th>
-                        <th style="width:30%; text-align:left;">Pupil Full Name</th>
+                        <th style="width:28%; text-align:left;">Pupil Full Name</th>
                         <th style="width:9%; text-align:center;">Mon (${weekDays[0].slice(5)})</th>
                         <th style="width:9%; text-align:center;">Tue (${weekDays[1].slice(5)})</th>
                         <th style="width:9%; text-align:center;">Wed (${weekDays[2].slice(5)})</th>
                         <th style="width:9%; text-align:center;">Thu (${weekDays[3].slice(5)})</th>
-                        <th style="width:9%; text-align:center;">Fri (${weekDays[4].slice(5)})</th>
-                        <th style="width:7%; text-align:center;">Pres</th>
-                        <th style="width:7%; text-align:center;">Abs</th>
-                        <th style="width:8%; text-align:center;">Rate</th>
+                        <th style="width:9%; text-align:center; background:#f8fafc; color:#64748b;">Fri (${weekDays[4].slice(5)})<br><span style="font-size:7pt; font-weight:600;">(No Class)</span></th>
+                        <th style="width:5.5%; text-align:center;">Pres</th>
+                        <th style="width:5.5%; text-align:center;">Late</th>
+                        <th style="width:5.5%; text-align:center;">Abs</th>
+                        <th style="width:6.5%; text-align:center;">Rate</th>
                     </tr>
                 </thead>
                 <tbody>${aWeeklyHtml}</tbody>
@@ -2298,8 +2327,8 @@
         </head>
         <body>
             <div class="report-header">
-                <h4>Republic of the Philippines &bull; City of Pasig &bull; Barangay Maybunga</h4>
-                <h2>BMV3 CHILD CARE MANAGEMENT SYSTEM</h2>
+                <h4>Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</h4>
+                <h2>BMV3 CHILD DEVELOPMENT CENTER</h2>
                 <h3>OFFICIAL MONTHLY ATTENDANCE REGISTER & CONSOLIDATION</h3>
                 <div style="font-size:9pt; color:#475569; margin-top:3px;">
                     Month of <strong>${monthName} ${selectedYear}</strong> &bull; Total School Days Logged: <strong>${totalClassDays} days</strong> &bull; School Year 2026-2027

@@ -310,6 +310,10 @@ select, input[type="date"], textarea { width: 100%; padding: 12px 15px; border: 
             <div style="margin-top:30px; border-top:1px solid #e2e8f0; padding-top:20px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:15px;">
                     <h4 style="margin:0; color:#043263; font-size:1.05rem; font-weight:800;"><i class="fa-solid fa-weight-scale" style="margin-right:6px;"></i> Enrolled Pupils Monthly BMI Roster (10 per page)</h4>
+                    <div style="position:relative; width:240px;">
+                        <input type="text" id="bmiRosterSearch" placeholder="Search pupil in BMI roster..." oninput="bmiRosterPage = 1; renderBmiRosterTable();" style="width:100%; box-sizing:border-box; padding:7px 12px 7px 32px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.83rem; font-family:'Montserrat', sans-serif; outline:none;">
+                        <i class="fa-solid fa-magnifying-glass" style="position:absolute; left:11px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:0.82rem;"></i>
+                    </div>
                 </div>
                 <div class="table-responsive" style="background:#fff; border:1px solid #edf2f7; border-radius:12px; overflow-x:auto !important; -webkit-overflow-scrolling:touch !important; width:100%;">
                     <table class="assess-table" style="width:100%; min-width:620px; border-collapse:collapse; margin:0;">
@@ -1383,7 +1387,11 @@ select, input[type="date"], textarea { width: 100%; padding: 12px 15px; border: 
         tbody.innerHTML = '';
         if (pagBar) pagBar.innerHTML = '';
 
-        const activeChildren = childrenList.filter(c => c.enrollment_status !== 'Pending' && c.enrollment_status !== 'Rejected');
+        let activeChildren = childrenList.filter(c => c.enrollment_status !== 'Pending' && c.enrollment_status !== 'Rejected');
+        const bmiSearchQ = (document.getElementById('bmiRosterSearch')?.value || '').trim().toLowerCase();
+        if (bmiSearchQ) {
+            activeChildren = activeChildren.filter(c => `${c.first_name || ''} ${c.last_name || ''} ${c.last_name || ''}, ${c.first_name || ''}`.toLowerCase().includes(bmiSearchQ));
+        }
         activeChildren.sort((a, b) => (a.last_name || '').localeCompare(b.last_name || ''));
 
         if (activeChildren.length === 0) {
@@ -1798,7 +1806,7 @@ select, input[type="date"], textarea { width: 100%; padding: 12px 15px; border: 
 
         printArea.innerHTML = `
             <div style="text-align:center; border-bottom:2px solid #063970; padding-bottom:8px; margin-bottom:12px;">
-                <h4 style="margin:0; font-size:8.5pt; text-transform:uppercase; color:#475569;">Republic of the Philippines &bull; City of Pasig &bull; Barangay Maybunga</h4>
+                <h4 style="margin:0; font-size:8.5pt; text-transform:uppercase; color:#475569;">Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</h4>
                 <h2 style="margin:3px 0; color:#063970; font-size:14pt; font-weight:800;">DAILY SUPPLEMENTARY FEEDING REPORT</h2>
                 <div style="font-size:9pt; color:#1e293b; margin-top:2px;">Date: <strong>${new Date(dateVal + 'T00:00:00').toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric', year:'numeric'})}</strong> &bull; School Year 2026-2027</div>
             </div>
@@ -1887,11 +1895,12 @@ select, input[type="date"], textarea { width: 100%; padding: 12px 15px; border: 
         const monDate = new Date(curDate);
         monDate.setDate(curDate.getDate() + diffToMon);
 
+        const formatLocalYMD = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
         const weekDays = [];
         for (let i = 0; i < 5; i++) {
             const d = new Date(monDate);
             d.setDate(monDate.getDate() + i);
-            weekDays.push(d.toISOString().split('T')[0]);
+            weekDays.push(formatLocalYMD(d));
         }
 
         let filtered = childrenList.filter(c => c.enrollment_status !== 'Pending' && c.enrollment_status !== 'Rejected');
@@ -1936,7 +1945,7 @@ select, input[type="date"], textarea { width: 100%; padding: 12px 15px; border: 
 
         printArea.innerHTML = `
             <div style="text-align:center; border-bottom:2px solid #063970; padding-bottom:8px; margin-bottom:12px;">
-                <h4 style="margin:0; font-size:8.5pt; text-transform:uppercase; color:#475569;">Republic of the Philippines &bull; City of Pasig &bull; Barangay Maybunga</h4>
+                <h4 style="margin:0; font-size:8.5pt; text-transform:uppercase; color:#475569;">Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</h4>
                 <h2 style="margin:3px 0; color:#063970; font-size:14pt; font-weight:800;">WEEKLY SUPPLEMENTARY FEEDING COMPLIANCE REGISTER</h2>
                 <div style="font-size:9pt; color:#1e293b; margin-top:2px;">Inclusive Dates: <strong>${weekDays[0]}</strong> to <strong>${weekDays[4]}</strong> &bull; Total Beneficiaries: <strong>${filtered.length}</strong></div>
             </div>
@@ -2050,8 +2059,8 @@ select, input[type="date"], textarea { width: 100%; padding: 12px 15px; border: 
         </head>
         <body>
             <div class="report-header">
-                <h4>Republic of the Philippines &bull; City of Pasig &bull; Barangay Maybunga</h4>
-                <h2>BMV3 CHILD CARE MANAGEMENT SYSTEM</h2>
+                <h4>Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena &bull; Barangay Market View 3</h4>
+                <h2>BMV3 CHILD DEVELOPMENT CENTER</h2>
                 <h3>MONTHLY SUPPLEMENTARY FEEDING CONSOLIDATION REPORT</h3>
                 <div style="font-size:9pt; color:#475569; margin-top:2px;">
                     Month of <strong>${monthName} ${year}</strong> &bull; Total Beneficiaries: <strong>${totalBeneficiaries} Pupils</strong> &bull; Cycle Days: <strong>20 Feeding Days</strong>
@@ -2173,8 +2182,8 @@ select, input[type="date"], textarea { width: 100%; padding: 12px 15px; border: 
         </head>
         <body>
             <div class="report-header">
-                <h4>Republic of the Philippines &bull; National Nutrition Council &bull; Pasig City</h4>
-                <h2>BARANGAY MAYBUNGA DAYCARE CENTER</h2>
+                <h4>Republic of the Philippines &bull; Province of Quezon &bull; City of Lucena</h4>
+                <h2>BARANGAY MARKET VIEW 3 (BMV3) CHILD DEVELOPMENT CENTER</h2>
                 <h3>MONTHLY NUTRITIONAL STATUS & BMI GROWTH MASTERLIST</h3>
                 <div style="font-size:9pt; color:#475569; margin-top:2px;">
                     Assessment Period: <strong>${monthLabel}</strong> &bull; School Year 2026-2027 &bull; Total Children Weighed: <strong>${total}</strong>

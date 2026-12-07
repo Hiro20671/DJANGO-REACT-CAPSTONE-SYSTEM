@@ -151,10 +151,16 @@
                 <div class="section-title" style="margin:0;">Currently Checked In</div>
                 <div class="section-subtitle" style="margin:0;">Children present at the center today</div>
             </div>
-            <div style="display:inline-flex; background:#f1f5f9; padding:3px; border-radius:8px; gap:4px;">
-                <button type="button" id="dropShiftAll" onclick="setDropShift('all')" style="padding:6px 14px; border-radius:6px; border:none; font-weight:700; font-size:0.82rem; cursor:pointer; background:#063970; color:white; transition:0.2s;">All Shifts</button>
-                <button type="button" id="dropShiftMorning" onclick="setDropShift('Morning')" style="padding:6px 14px; border-radius:6px; border:none; font-weight:700; font-size:0.82rem; cursor:pointer; background:transparent; color:#64748b; transition:0.2s;"><i class="fa-solid fa-sun" style="color:#eab308; margin-right:4px;"></i> Morning (AM)</button>
-                <button type="button" id="dropShiftAfternoon" onclick="setDropShift('Afternoon')" style="padding:6px 14px; border-radius:6px; border:none; font-weight:700; font-size:0.82rem; cursor:pointer; background:transparent; color:#64748b; transition:0.2s;"><i class="fa-solid fa-cloud-sun" style="color:#f97316; margin-right:4px;"></i> Afternoon (PM)</button>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <div style="position:relative; min-width:210px;">
+                    <i class="fa-solid fa-magnifying-glass" style="position:absolute; left:11px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:0.8rem;"></i>
+                    <input type="text" id="dropCheckedInSearch" placeholder="Search pupil name..." oninput="checkedInPage = 1; calculateDash();" style="width:100%; box-sizing:border-box; padding:7px 12px 7px 32px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.82rem; background:#fff; color:#0f172a; outline:none;">
+                </div>
+                <div style="display:inline-flex; background:#f1f5f9; padding:3px; border-radius:8px; gap:4px;">
+                    <button type="button" id="dropShiftAll" onclick="setDropShift('all')" style="padding:6px 14px; border-radius:6px; border:none; font-weight:700; font-size:0.82rem; cursor:pointer; background:#063970; color:white; transition:0.2s;">All Shifts</button>
+                    <button type="button" id="dropShiftMorning" onclick="setDropShift('Morning')" style="padding:6px 14px; border-radius:6px; border:none; font-weight:700; font-size:0.82rem; cursor:pointer; background:transparent; color:#64748b; transition:0.2s;"><i class="fa-solid fa-sun" style="color:#eab308; margin-right:4px;"></i> Morning (AM)</button>
+                    <button type="button" id="dropShiftAfternoon" onclick="setDropShift('Afternoon')" style="padding:6px 14px; border-radius:6px; border:none; font-weight:700; font-size:0.82rem; cursor:pointer; background:transparent; color:#64748b; transition:0.2s;"><i class="fa-solid fa-cloud-sun" style="color:#f97316; margin-right:4px;"></i> Afternoon (PM)</button>
+                </div>
             </div>
         </div>
         <div id="checkedin-preview-container">
@@ -214,6 +220,10 @@
             <div>
                 <div class="section-title" style="margin:0;">Registered Guardians & Offline QR Passes</div>
                 <div class="section-subtitle" style="margin:0;">Download offline PNG QR passes so parents can save them to their phones and scan without internet/Wi-Fi.</div>
+            </div>
+            <div style="position:relative; min-width:230px;">
+                <i class="fa-solid fa-magnifying-glass" style="position:absolute; left:11px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:0.8rem;"></i>
+                <input type="text" id="dropGuardianSearch" placeholder="Search child or guardian..." oninput="inlineGuardiansPage = 1; guardiansModalPage = 1; calculateDash();" style="width:100%; box-sizing:border-box; padding:7px 12px 7px 32px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.82rem; background:#fff; color:#0f172a; outline:none;">
             </div>
         </div>
         <div id="inline-guardians-container">
@@ -395,7 +405,14 @@
                     document.querySelector('.btn-submit').disabled = true;
                     document.querySelector('.btn-submit').style.background = '#888';
                 } else {
-                    studentsMaster.forEach(st => {
+                    const checkedInSearchQ = (document.getElementById('dropCheckedInSearch')?.value || '').trim().toLowerCase();
+        const guardianSearchQ = (document.getElementById('dropGuardianSearch')?.value || '').trim().toLowerCase();
+
+        studentsMaster.forEach(st => {
+            const fullNameLower = `${st.first_name || ''} ${st.last_name || ''} ${st.last_name || ''}, ${st.first_name || ''}`.toLowerCase();
+            const guardianTextLower = `${fullNameLower} ${st.mother_first_name || ''} ${st.mother_last_name || ''} ${st.father_first_name || ''} ${st.father_last_name || ''} ${st.other_guardian_first_name || ''} ${st.other_guardian_last_name || ''}`.toLowerCase();
+            const matchesGuardianSearch = !guardianSearchQ || guardianTextLower.includes(guardianSearchQ);
+            const matchesCheckedSearch = !checkedInSearchQ || fullNameLower.includes(checkedInSearchQ);
                         const shiftLabel = st.shift ? (st.shift.toLowerCase().includes('afternoon') ? 'Afternoon PM' : 'Morning AM') : 'Morning AM';
                         guardStudentDropdown.innerHTML += `<option value="${st.id}">${st.first_name} ${st.last_name} (${shiftLabel})</option>`;
                     });
@@ -1156,10 +1173,14 @@
                 if (subEl) subEl.innerText = "Select a child below to view their historical year-long drop-off and pick-up logs.";
             }
             
-            const totalArch = studentsMaster.length;
+            const archSearchQ = (document.getElementById('dropCheckedInSearch')?.value || '').trim().toLowerCase();
+            const filteredArchStudents = archSearchQ
+                ? studentsMaster.filter(st => `${st.first_name || ''} ${st.last_name || ''}`.toLowerCase().includes(archSearchQ))
+                : studentsMaster;
+            const totalArch = filteredArchStudents.length;
             const totalArchPages = Math.max(1, Math.ceil(totalArch / DROP_PAGE_SIZE));
             if (checkedInPage > totalArchPages) checkedInPage = totalArchPages;
-            const pageSlice = studentsMaster.slice((checkedInPage - 1) * DROP_PAGE_SIZE, checkedInPage * DROP_PAGE_SIZE);
+            const pageSlice = filteredArchStudents.slice((checkedInPage - 1) * DROP_PAGE_SIZE, checkedInPage * DROP_PAGE_SIZE);
 
             let archiveHtml = '';
             pageSlice.forEach(st => {
@@ -1200,7 +1221,14 @@
             return;
         }
 
+        const checkedInSearchQ = (document.getElementById('dropCheckedInSearch')?.value || '').trim().toLowerCase();
+        const guardianSearchQ = (document.getElementById('dropGuardianSearch')?.value || '').trim().toLowerCase();
+
         studentsMaster.forEach(st => {
+            const fullNameLower = `${st.first_name || ''} ${st.last_name || ''} ${st.last_name || ''}, ${st.first_name || ''}`.toLowerCase();
+            const guardianTextLower = `${fullNameLower} ${st.mother_first_name || ''} ${st.mother_last_name || ''} ${st.father_first_name || ''} ${st.father_last_name || ''} ${st.other_guardian_first_name || ''} ${st.other_guardian_last_name || ''}`.toLowerCase();
+            const matchesGuardianSearch = !guardianSearchQ || guardianTextLower.includes(guardianSearchQ);
+            const matchesCheckedSearch = !checkedInSearchQ || fullNameLower.includes(checkedInSearchQ);
             let avatarHtml = st.img ? `<img src="${st.img}" style="width:100%; height:100%; object-fit:cover;">` : (st.first_name[0] + st.last_name[0]).toUpperCase();
             let studentGuardiansCount = 0;
             let gHtml = '';
@@ -1237,7 +1265,8 @@
             const tokenCode = getStudentVerificationToken(st).replace(/'/g, "\\'");
             const primaryGuardian = getPrimaryGuardianName(st).replace(/'/g, "\\'");
 
-            guardiansItems.push(`
+            if (matchesGuardianSearch) {
+                guardiansItems.push(`
             <div class="list-item" style="flex-wrap:wrap;">
                 <div class="avatar">${avatarHtml}</div>
                 <div class="item-details">
@@ -1254,6 +1283,7 @@
                     </button>
                 </div>
             </div>`);
+            }
 
             // Check In List
             let cState = checkinDB[st.id];
@@ -1277,7 +1307,7 @@
                     ${attPill}
                 </div>`;
 
-                if (matchesShift) {
+                if (matchesShift && matchesCheckedSearch) {
                     checkedInFilteredItems.push(itemHtml);
                 }
                 checkedInAllItems.push(itemHtml);

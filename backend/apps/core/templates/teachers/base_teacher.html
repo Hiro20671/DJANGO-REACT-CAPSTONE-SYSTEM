@@ -2793,34 +2793,12 @@
 
         async function fetchTeacherLiveNotifications() {
             try {
-                const res = await fetch('/api/notifications/');
+                const res = await fetch('/api/notifications/', { cache: 'no-store' });
                 if (!res.ok) return;
                 const data = await res.json();
                 let apiNotifs = data.notifications || [];
 
-                // Also inspect localStorage parent chat messages for real-time parent->teacher messages
-                try {
-                    const chatThreads = JSON.parse(localStorage.getItem('bmv3_chat_threads') || '{}');
-                    Object.keys(chatThreads).forEach(childId => {
-                        const msgs = chatThreads[childId] || [];
-                        msgs.forEach((m, idx) => {
-                            if (m.sender === 'parent') {
-                                apiNotifs.unshift({
-                                    id: `chat_${childId}_${idx}_${m.time || ''}`,
-                                    type: 'parent_chat',
-                                    icon: 'fa-comment-dots',
-                                    color: '#2563eb',
-                                    title: `New Message from Parent (${m.parentName || 'Guardian'})`,
-                                    message: m.text || 'Sent a message in Parent Chat Inbox.',
-                                    timestamp: m.time || 'Just now',
-                                    link: '/engagement/'
-                                });
-                            }
-                        });
-                    });
-                } catch (err) { }
-
-                _teacherNotifsCache = apiNotifs.slice(0, 15);
+                _teacherNotifsCache = apiNotifs.slice(0, 25);
                 renderTeacherNotificationsList();
             } catch (e) {
                 console.error('Notification poll error:', e);

@@ -444,41 +444,55 @@
             ];
 
             if (p.includes('/dropoff-pickup/')) {
-                featureName = "Drop-Off & Pick-Up QR Gate";
+                featureName = p.includes('/parent/') ? "Parent Drop-Off & Pick-Up Pass" : "Drop-Off & Pick-Up QR Gate";
                 customPills.push({ text: "📲 What is QR Pass & Token?", q: "What does the Digital ID QR Pass and Authorization Token mean?" });
                 customPills.push({ text: "📲 How does QR link to Attendance?", q: "How does the drop-off QR scanner automatically record attendance?" });
             } else if (p.includes('/attendance/')) {
-                featureName = "Attendance Calendar & Records";
+                featureName = p.includes('/parent/') ? "Parent Attendance Records" : "Attendance Calendar & Records";
                 customPills.push({ text: "📈 What does Trend mean?", q: "What does attendance trend mean?" });
-                customPills.push({ text: "📅 How to declare No Class?", q: "How do I declare a No Class day and check student logs in the popup?" });
+                if (!p.includes('/parent/')) customPills.push({ text: "📅 How to declare No Class?", q: "How do I declare a No Class day?" });
             } else if (p.includes('/analytics/')) {
                 featureName = "Analytics & Early-Warning AI";
-                customPills.push({ text: "🌟 What is Readiness (DRI)?", q: "What does readiness mean?" });
-                customPills.push({ text: "💛 What is Risk Level?", q: "What does risk level mean?" });
                 customPills.push({ text: "🧮 100% DRI Formula?", q: "How is the 100% DRI formula calculated?" });
                 customPills.push({ text: "🚨 Who are at-risk?", q: "Sino ang mga at-risk students at bakit?" });
             } else if (p.includes('/milestones/') || p.includes('/eccd-booklet/')) {
-                featureName = "ECCD 7-Domain Booklet";
+                featureName = p.includes('/parent/') ? "Parent ECCD 7-Domain Booklet" : "ECCD 7-Domain Booklet";
                 customPills.push({ text: "📚 What is ECCD?", q: "What does ECCD mean?" });
                 customPills.push({ text: "🎯 What is Baseline (1st Assessment)?", q: "What does baseline mean?" });
-                customPills.push({ text: "📊 3rd Assessment status?", q: "How do 1st, 2nd, and 3rd assessment period scorings work?" });
             } else if (p.includes('/nutrition/')) {
-                featureName = "Nutrition & Supplementary Feeding";
+                featureName = p.includes('/parent/') ? "Parent Nutrition & Feeding" : "Nutrition & Supplementary Feeding";
                 customPills.push({ text: "🍲 What is Supplementary Feeding?", q: "What does supplementary feeding mean?" });
                 customPills.push({ text: "⚖️ What is BMI?", q: "What does BMI mean for my child?" });
-                customPills.push({ text: "🍲 Foods eaten vs refused?", q: "Anong pagkain ang kinakain vs tinatanggihan ng mga bata?" });
             } else if (p.includes('/activities/')) {
-                featureName = "Daily Learning Activities";
+                featureName = p.includes('/parent/') ? "Parent Daily Learning Activities" : "Daily Learning Activities";
                 customPills.push({ text: "🏃 What is Gross & Fine Motor?", q: "What does gross motor and fine motor mean?" });
-                customPills.push({ text: "📝 How to log task completion?", q: "How do I create activities and track student completions?" });
+                customPills.push({ text: "📝 What should I do here?", q: "What should I do on this page?" });
             } else if (p.includes('/engagement/')) {
-                featureName = "Parent-Teacher Engagement Chat";
+                featureName = p.includes('/parent/') ? "Parent-Teacher Messages" : "Parent Notification & Engagement";
                 customPills.push({ text: "🛠️ What is an Intervention?", q: "What does intervention mean?" });
-                customPills.push({ text: "💬 Real-time chat & digests?", q: "How do I chat with parents and send performance digests?" });
+                customPills.push({ text: "💬 How do I message here?", q: "How do I use this feature?" });
+            } else if (p.includes('/children/')) {
+                featureName = p.includes('/parent/') ? "My Child Profile" : "Enrolled Pupils Masterlist";
+                customPills.push({ text: "📝 What should I do here?", q: "What should I do on this page?" });
+            } else if (p.includes('/student-map/') || p.includes('/map-route/')) {
+                featureName = p.includes('/parent/') ? "Home to Daycare Route Map" : "Student House Map";
+                customPills.push({ text: "🗺️ How do I use this map?", q: "How do I use this feature?" });
+            } else if (p.includes('/announcements/')) {
+                featureName = "Announcements & Highlights";
+                customPills.push({ text: "📢 How to post an update?", q: "How do I use this feature?" });
+            } else if (p.includes('/textblast/')) {
+                featureName = "Textblast Parent Broadcast";
+                customPills.push({ text: "📨 How to send a broadcast?", q: "How do I use this feature?" });
+            } else if (p.includes('/settings/')) {
+                featureName = p.includes('/parent/') ? "Parent Account Settings" : "Center & Account Settings";
+                customPills.push({ text: "⚙️ What can I change here?", q: "What can I do here?" });
+            } else if (p.includes('/dashboard/')) {
+                featureName = p.includes('/parent/') ? "Parent Guardian Dashboard" : "Teacher Command Dashboard";
+                if (p.includes('/parent/')) {
+                    customPills.push({ text: "📲 Offline QR Pass?", q: "How do I download and use my offline QR pass for drop-off?" });
+                }
             } else if (p.includes('/parent/')) {
                 featureName = "Parent Guardian Portal";
-                customPills.push({ text: "🌟 What is Readiness?", q: "What does readiness mean for my child?" });
-                customPills.push({ text: "📲 What is Authorization Token?", q: "What is the authorization token and digital ID pass?" });
                 customPills.push({ text: "📲 Offline QR Pass?", q: "How do I download and use my offline QR pass for drop-off?" });
             }
 

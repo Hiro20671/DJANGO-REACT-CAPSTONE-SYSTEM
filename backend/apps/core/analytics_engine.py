@@ -441,18 +441,15 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
     a_late = sum(1 for r in a_records if (r.status or '').lower() == 'late')
     a_att_rate = round((a_pres / len(a_records) * 100), 1) if a_records else 0.0
 
-    # Real 8-Week Attendance Trend grouped by actual recorded dates in DB
+    # Real Monthly Attendance Trajectory grouped by true calendar months across the entire school year
     distinct_dates = sorted({r.date for r in att_records if r.date})
     weekly_trend = []
     if distinct_dates:
-        # Partition distinct class dates into 8 chronological weekly buckets
-        chunk_size = max(1, len(distinct_dates) // 8)
-        for i in range(8):
-            start_idx = i * chunk_size
-            end_idx = (i + 1) * chunk_size if i < 7 else len(distinct_dates)
-            bucket_dates = set(distinct_dates[start_idx:end_idx])
-            if not bucket_dates and distinct_dates:
-                bucket_dates = {distinct_dates[-1]}
+        month_buckets = {}
+        for d in distinct_dates:
+            month_buckets.setdefault((d.year, d.month), []).append(d)
+        for yr, mo in sorted(month_buckets.keys()):
+            bucket_dates = set(month_buckets[(yr, mo)])
             b_recs = [r for r in att_records if r.date in bucket_dates]
             bm_recs = [r for r in b_recs if r.child_id in morning_ids]
             ba_recs = [r for r in b_recs if r.child_id in afternoon_ids]
@@ -461,15 +458,12 @@ def get_full_analytics_data(school_year_id=None, force_refresh=False):
             w_a = round(sum(1 for r in ba_recs if (r.status or '').lower() == 'present') / len(ba_recs) * 100, 1) if ba_recs else a_att_rate
             w_all = round(sum(1 for r in b_recs if (r.status or '').lower() == 'present') / len(b_recs) * 100, 1) if b_recs else overall_att_rate
 
-            date_label = f"Week {i + 1}"
-            if bucket_dates:
-                min_d = min(bucket_dates).strftime('%b %d')
-                max_d = max(bucket_dates).strftime('%b %d')
-                date_label = f"Wk {i + 1} ({min_d}–{max_d})"
+            sample_d = min(bucket_dates)
+            month_label = sample_d.strftime('%b %Y')
 
             weekly_trend.append({
-                'week': f"Wk {i + 1}",
-                'label': date_label,
+                'week': month_label,
+                'label': month_label,
                 'morning_rate': w_m,
                 'afternoon_rate': w_a,
                 'overall_rate': w_all
@@ -1265,252 +1259,653 @@ def _call_external_llm(question, context_summary):
 
 def get_feature_explanation(current_page, question, is_parent=False):
     """
-    Returns an evidence-based, user-friendly step-by-step feature guide
-    for both Teacher and Parent views based on the active screen and query.
+    Returns an evidence-based, user-friendly, zero-jargon step-by-step feature guide
+    for EVERY Teacher and Parent page based on the user's active screen (current_page)
+    and question, in both English and Tagalog.
     """
     p = (current_page or "").lower()
     q_low = (question or "").lower()
-    is_tl = any(w in q_low for w in ['paano', 'ano', 'bakit', 'saan', 'tulong', 'gamitin', 'magulang', 'guro'])
+    is_tl = any(w in q_low for w in [
+        'paano', 'ano', 'bakit', 'saan', 'tulong', 'gamitin', 'magulang', 'guro',
+        'gagawin', 'dito', 'ito', 'paano to', 'paliwanag'
+    ])
 
-    # 1. Drop-Off & Pick-Up Management
-    if 'dropoff' in p or 'pickup' in p or 'gate' in p or any(w in q_low for w in ['dropoff', 'drop-off', 'pickup', 'pick-up', 'qr scan', 'token']):
+    # Determine the exact active feature from current_page first, then fallback to question keywords
+    feature = None
+    if 'dropoff' in p or 'pickup' in p:
+        feature = 'dropoff'
+    elif 'attendance' in p:
+        feature = 'attendance'
+    elif 'analytics' in p:
+        feature = 'analytics'
+    elif 'milestone' in p or 'eccd' in p:
+        feature = 'eccd'
+    elif 'nutrition' in p:
+        feature = 'nutrition'
+    elif 'activit' in p:
+        feature = 'activities'
+    elif 'engagement' in p:
+        feature = 'engagement'
+    elif 'children' in p:
+        feature = 'children'
+    elif 'announcement' in p:
+        feature = 'announcements'
+    elif 'student-map' in p or 'map-route' in p:
+        feature = 'map'
+    elif 'textblast' in p:
+        feature = 'textblast'
+    elif 'setting' in p:
+        feature = 'settings'
+    elif 'dashboard' in p:
+        feature = 'dashboard'
+    elif '/home' in p or p in ('', '/'):
+        feature = 'home'
+
+    # If user explicitly asks about a different named feature in their question, allow keyword routing
+    if not feature:
+        if any(w in q_low for w in ['dropoff', 'drop-off', 'pickup', 'pick-up', 'qr', 'token', 'gate']):
+            feature = 'dropoff'
+        elif any(w in q_low for w in ['attendance', 'calendar', 'present', 'absent', 'late', 'no class']):
+            feature = 'attendance'
+        elif any(w in q_low for w in ['analytics', 'risk', 'watchlist', 'dri', 'dossier']):
+            feature = 'analytics'
+        elif any(w in q_low for w in ['eccd', 'booklet', 'milestone', 'assessment']):
+            feature = 'eccd'
+        elif any(w in q_low for w in ['nutrition', 'feeding', 'meal', 'snack', 'bmi']):
+            feature = 'nutrition'
+        elif any(w in q_low for w in ['activit', 'task', 'checklist', 'lesson']):
+            feature = 'activities'
+        elif any(w in q_low for w in ['chat', 'message', 'engagement', 'digest']):
+            feature = 'engagement'
+        elif any(w in q_low for w in ['map', 'route', 'house', 'location', 'direction']):
+            feature = 'map'
+        elif any(w in q_low for w in ['textblast', 'broadcast', 'sms']):
+            feature = 'textblast'
+        elif any(w in q_low for w in ['announcement', 'highlight', 'news']):
+            feature = 'announcements'
+        elif any(w in q_low for w in ['children', 'pupil', 'student', 'enroll', 'roster']):
+            feature = 'children'
+        elif any(w in q_low for w in ['setting', 'password', 'profile', 'dark mode']):
+            feature = 'settings'
+
+    # 1. DROP-OFF & PICK-UP
+    if feature == 'dropoff':
         if is_parent:
             if is_tl:
                 return (
                     "### 📲 Gabay sa Drop-Off & Pick-Up Pass (Para sa Magulang)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **Digital ID QR Code Pass:** Ang natatanging secure QR code pass na ipinapakita sa daycare gate scanner sa oras ng hatid o sundo.\n"
-                    "- **Authorization Token:** Natatanging security code para sa inyong pamilya.\n"
-                    "- **Download QR Pass (Offline PNG):** Pindutan para i-download ang QR code bilang image sa gallery ng iyong telepono. Magagamit mo pa rin ito kahit walang Wi-Fi o mobile data sa gate!\n\n"
-                    "**Paano gamitin:**\n"
-                    "1. I-click ang berdeng **Download QR Pass (Offline PNG)** upang mai-save ang pass sa iyong cellphone.\n"
-                    "2. Pagdating sa daycare center tuwing umaga o hapon, buksan ang larawan at ipakita sa camera ng teacher.\n"
-                    "3. Kapag na-scan ng guro, awtomatikong mamarkahan ang iyong anak bilang **Present** sa attendance!"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Digital ID QR Code Pass:** Ang natatanging pass ng inyong pamilya na ipinapakita sa gate tuwing hatid at sundo.\n"
+                    "- **Authorization Token:** Backup code sakaling walang camera sa gate.\n"
+                    "- **Download QR Pass (Offline PNG):** Pindutan para ma-save ang QR pass sa gallery ng cellphone kahit walang internet.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. I-click ang **Download QR Pass (Offline PNG)** upang mai-save sa iyong telepono.\n"
+                    "2. Pagdating sa daycare gate (hatid o sundo), ipakita ang QR pass sa teacher.\n"
+                    "3. Awtomatikong mamarkahan ang iyong anak bilang **Present** sa attendance pagkatapos ma-scan!"
                 )
             return (
-                "### 📲 Parent Digital ID Pass & Gate Access Guide\n\n"
+                "### 📲 Drop-Off & Pick-Up Gate Pass Guide (Parent Portal)\n\n"
                 "**What this feature has:**\n"
-                "- **Digital ID Pass (QR Code):** A secure guardian QR code presented at the center gate for swift drop-off and pickup clearance.\n"
-                "- **Authorization Token:** Unique alphanumeric code assigned to your parent account.\n"
-                "- **Download QR Pass (Offline PNG):** Allows you to save your gate pass directly to your phone gallery. You can scan at the gate even with **no Wi-Fi or cellular data**!\n\n"
-                "**How to use it:**\n"
-                "1. Click **Download QR Pass (Offline PNG)** to save your pass image to your device.\n"
-                "2. When arriving at the center, present the QR pass to the teacher's scanner.\n"
-                "3. Once scanned, your child's attendance is automatically recorded as **Present** with the exact timestamp."
+                "- **Digital ID QR Pass:** Your family's secure gate pass for safe drop-off and authorized pick-up.\n"
+                "- **Authorization Token:** Backup code (`BMV3-AUTH-XXXX`) if a camera scanner isn't available.\n"
+                "- **Download Offline QR Pass (PNG):** Saves your pass to your phone gallery so it works even without Wi-Fi or data.\n\n"
+                "**What you should do here:**\n"
+                "1. Click **Download QR Pass** to keep a ready copy on your phone.\n"
+                "2. Show the QR code to the teacher at the daycare gate during drop-off and pick-up.\n"
+                "3. Once scanned, your child's arrival time and **Present** attendance are logged automatically!"
             )
-        else:
-            if is_tl:
-                return (
-                    "### 🚗 Gabay sa Drop-Off & Pick-Up Management (Para sa Guro)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **Smart QR Code Authorization Scanner:** Agarang pag-scan ng QR pass ng magulang gamit ang camera o handheld scanner.\n"
-                    "- **Manual Token Input:** Alternatibong pag-type ng authorization code kung sakaling walang camera.\n"
-                    "- **Koneksyon sa Attendance:** Kapag na-scan ang QR sa drop-off bago o sa tamang oras, awtomatikong magiging **Present** ang mag-aaral. Kapag lumampas ng 15 minuto pagkatapos ng simula ng klase, mamarkahan ito bilang **Late**.\n"
-                    "- **Currently Checked In Roster:** Listahan ng mga batang aktwal na nasa loob ng daycare center ngayon.\n\n"
-                    "**Paano gamitin:**\n"
-                    "1. Piliin kung **Drop-Off** (hatid) o **Pick-Up** (sundo) sa dropdown.\n"
-                    "2. I-click ang **Scan QR Code** o i-type ang code sa kahon at i-click ang **Verify**.\n"
-                    "3. Makikita ang larawan at pangalan ng awtorisadong guardian. Awtomatikong magla-log ang attendance!"
-                )
+        if is_tl:
             return (
-                "### 🚗 Drop-Off & Pick-Up Management Guide (Teacher Portal)\n\n"
-                "**What this feature has:**\n"
-                "- **Smart QR Code Authorization Scanner:** Rapid scanning of parent digital ID passes to verify authorized guardians.\n"
-                "- **Manual Token Entry:** Fallback manual verification (`BMV3-XXXX`) if webcam is unavailable.\n"
-                "- **Automated Attendance Link:** Scanning the parent's pass at drop-off automatically logs the child as **Present**. If arriving >15 minutes after class shift starts, it is flagged as **Late**.\n"
-                "- **Live Checked-In Pupil Roster:** Real-time list of children currently inside the center with drop-off timestamps.\n\n"
-                "**How to use it:**\n"
-                "1. Select **Drop-Off** (arrival) or **Pick-Up** (departure) from the dropdown.\n"
-                "2. Click **Scan QR Code** or enter the manual code and click **Verify**.\n"
-                "3. The system confirms guardian clearance and syncs attendance instantly."
+                "### 🚗 Gabay sa Drop-Off & Pick-Up Gate (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Smart QR Scanner & Manual Token Input:** Mabilis na pag-verify ng awtorisadong magulang o guardian sa gate.\n"
+                "- **Awtomatikong Koneksyon sa Attendance:** Kapag na-scan ang Drop-Off, awtomatikong magiging **Present** (o **Late** kung higit 15 minuto nang huli).\n"
+                "- **Currently Checked-In Roster:** Listahan ng lahat ng batang nasa loob ng daycare center ngayon.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Piliin kung **Drop-Off** (hatid) o **Pick-Up** (sundo).\n"
+                "2. I-click ang **Scan QR Code** (o i-type ang token code) at i-click ang **Verify**.\n"
+                "3. Tingnan ang live checked-in list upang masigurong ligtas na nasundo ang bawat bata."
             )
+        return (
+            "### 🚗 Drop-Off & Pick-Up Gate Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **QR Gate Scanner & Manual Code Entry:** Verifies authorized parents/guardians before releasing or receiving any pupil.\n"
+            "- **Automatic Attendance Logging:** Scanning a Drop-Off automatically marks the child **Present** (or **Late** if >15 minutes past shift start).\n"
+            "- **Live Checked-In Roster:** Shows every child currently inside the center with exact arrival times.\n\n"
+            "**What you should do here:**\n"
+            "1. Select **Drop-Off** or **Pick-Up** mode.\n"
+            "2. Click **Scan QR Code** (or type the guardian's token) and press **Verify**.\n"
+            "3. Monitor the Checked-In list at dismissal to confirm every child is picked up safely."
+        )
 
-    # 2. Attendance Feature
-    if 'attendance' in p or any(w in q_low for w in ['attendance', 'calendar', 'present', 'absent', 'late', 'no class', 'holiday']):
+    # 2. ATTENDANCE
+    if feature == 'attendance':
         if is_parent:
             if is_tl:
                 return (
-                    "### 📅 Gabay sa Attendance (Para sa Magulang)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **Attendance Consistency Graph:** Buwanang tsart na nagpapakita ng porsyento ng pagpasok ng iyong anak.\n"
-                    "- **Attendance History Records:** Talaan ng bawat araw kung kailan Present, Late, o Absent ang bata kasama ang mga naitalang dahilan.\n\n"
-                    "**Paano gamitin:**\n"
-                    "1. Tingnan ang porsyento ng attendance sa itaas upang matiyak na nasa normal bounds ang pagpasok.\n"
-                    "2. Gamitin ang buwanang picker upang balikan ang nakaraang mga linggo at buwan."
+                    "### 📅 Gabay sa Attendance Records (Para sa Magulang)\n\n"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Buwanang Porsyento ng Pagpasok:** Ipinapakita ang kabuuang rate ng pagpasok ng iyong anak (Lunes hanggang Huwebes; walang pasok tuwing Biyernes).\n"
+                    "- **Attendance Calendar & History:** Kumpletong talaan ng mga araw na Present, Late, Absent, o No Class Day.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Suriin ang attendance percentage ng iyong anak upang masigurong regular ang pagpasok (80% pataas).\n"
+                    "2. Gamitin ang month selector upang tingnan ang nakaraang mga buwan at anumang anunsyo ng No Class Day."
                 )
             return (
-                "### 📅 Parent Attendance Tracking Guide\n\n"
+                "### 📅 Attendance Records Guide (Parent Portal)\n\n"
                 "**What this feature has:**\n"
-                "- **Monthly Attendance Trajectory Graph:** Visual graph displaying your child's attendance rate across months.\n"
-                "- **Past Attendance Records Check:** Complete history table indicating exact dates, statuses (Present, Late, Absent), and logged notes.\n\n"
-                "**How to use it:**\n"
-                "1. Review your child's cumulative attendance percentage to ensure steady development readiness.\n"
-                "2. Browse past months to inspect daily presence logs."
+                "- **Attendance Rate & Monthly Chart:** Shows your child's overall attendance consistency (regular schedule is Monday–Thursday; no classes on Fridays).\n"
+                "- **Daily Attendance History:** Complete log of Present, Late, Absent, and No Class days.\n\n"
+                "**What you should do here:**\n"
+                "1. Check your child's attendance rate regularly to keep them above 80%.\n"
+                "2. Browse the monthly calendar or history log to verify drop-off/pick-up presence and check holiday notices."
             )
-        else:
-            if is_tl:
-                return (
-                    "### 📅 Gabay sa Attendance Calendar & Register (Para sa Guro)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **Interactive Monthly Calendar:** Berde = Class Day, Madilim = No Class/Holiday, Puti = Open Date.\n"
-                    "- **Daily Attendance Register Popup Modal:** I-click ang anumang petsa sa kalendaryo upang lumabas ang popup modal na naglalaman ng buong listahan ng mag-aaral (Present, Late, Absent) na may pagination at shift filter.\n"
-                    "- **Declare No Class Day:** Malaking button sa loob ng modal upang magdeklara ng holiday o class suspension, na magpapadala rin ng email abiso sa mga magulang.\n"
-                    "- **Attendance Decision Support Advisory:** Awtomatikong nagbibigay-babala kapag may batang lumampas sa 3 magkakasunod na pagliban.\n\n"
-                    "**Paano gamitin:**\n"
-                    "1. I-click ang kahit anong araw sa kalendaryo upang mabuksan ang listahan ng mga bata.\n"
-                    "2. Kung may holiday o bagyo, i-click ang **Declare No Class Day**."
-                )
-            return (
-                "### 📅 Attendance Calendar & Register Guide (Teacher Portal)\n\n"
-                "**What this feature has:**\n"
-                "- **Monthly Calendar Grid:** Color-coded (Green = Class Day, Dark = No Class/Suspension, White = Open Date).\n"
-                "- **Daily Attendance Register Popup Modal:** Clicking any date immediately opens a popup modal with the full student cohort, shift filters, and paginated records.\n"
-                "- **Declare No Class Day Button:** Prominent button to mark center suspensions or national holidays, sending automated email alerts to parents.\n"
-                "- **Decision Support Advisory:** Monitors absence streaks and recommends early intervention dialogues.\n\n"
-                "**How to use it:**\n"
-                "1. Click on any date in the calendar to open the student attendance popup.\n"
-                "2. Use the **Declare No Class** button to log suspensions and keep parents notified."
-            )
-
-    # 3. Analytics & Early-Warning AI Suite
-    if 'analytics' in p or any(w in q_low for w in ['analytics', 'risk', 'watchlist', 'dri', 'readiness', 'progression', 'dossier']):
         if is_tl:
             return (
-                "### 📊 Gabay sa Analytics & AI Insights Suite\n\n"
-                "**Ano ang mayroon sa feature na ito:**\n"
-                "- **100% Weighted DRI Formula:** Attendance (25%) + Nutrition (25%) + Learning/ECCD (30%) + Social/Behavior (20%).\n"
-                "- **Risk Radar & Early-Warning Watchlist:** High Risk (<50% DRI), Moderate Risk (50-80% DRI), Low Risk (>80% DRI).\n"
-                "- **ECCD 7-Domain Mastery Bar Graph:** Pataas na bar chart na nagpapakita ng aktwal na porsyento ng bawat domain.\n"
-                "- **Assessment Period Progression Bar Chart:** Pataas na progression mula 1st Period (Baseline) patungong 2nd Period (Mid-Year) at 3rd Period (Year-End).\n"
-                "- **Nutritional Food Intake Correlation:** Pagsusuri kung aling pagkain ang kinakain vs tinatanggihan ng mga bata.\n"
-                "- **Intelligent Dossier Generator:** Paggawa ng buong printable student assessment dossier.\n\n"
-                "**Paano gamitin:**\n"
-                "1. Gamitin ang shift filter upang suriin ang Morning vs Afternoon performance.\n"
-                "2. I-click ang **Generate Dossier** para sa opisyal na ulat.\n"
-                "3. Magtanong sa AI assistant para sa agarang pagsusuri ng kahit sinong mag-aaral."
+                "### 📅 Gabay sa Attendance Calendar & Reports (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Interactive Monthly Calendar:** Berde = May Klase, Madilim = No Class / Holiday (walang klase tuwing Biyernes).\n"
+                "- **Daily Attendance Register Popup:** Pindutin ang kahit anong petsa para mag-mark ng Present, Late, o Absent sa Morning at Afternoon shift.\n"
+                "- **Declare No Class Day:** Para magtakda ng holiday o suspension at awtomatikong mag-abiso sa magulang.\n"
+                "- **Printable Reports:** Daily, Weekly (Mon–Thu / Fri No Class), at Monthly Attendance Registers.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. I-click ang petsa ngayon sa kalendaryo upang buksan ang Daily Attendance popup.\n"
+                "2. Markahan ang Present / Late / Absent (o gumamit ng Mark All Present) at i-click ang **Save Attendance**.\n"
+                "3. I-click ang **Print Daily / Weekly / Monthly Report** kapag kailangan ng kopyang papel."
             )
         return (
-            "### 📊 Analytics & AI Insights Suite Guide\n\n"
+            "### 📅 Attendance Calendar & Register Guide (Teacher Portal)\n\n"
             "**What this feature has:**\n"
-            "- **100% Weighted DRI Formula:** Attendance (25%) + Nutrition (25%) + Learning/ECCD (30%) + Social/Behavior (20%).\n"
-            "- **Early-Warning Risk Watchlist:** High Risk (<50% DRI), Moderate Risk (50–80% DRI), Low Risk (≥80% DRI).\n"
-            "- **Philippine ECCD 7-Domain Mastery Bar Graph:** Upward-directed bars representing domain competencies.\n"
-            "- **Assessment Period Progression Bar Graph:** Clear growth trajectory comparing 1st (Baseline), 2nd (Mid-Year), and 3rd (Year-End) assessments.\n"
-            "- **Dietary Correlation Engine:** Links meal acceptance with developmental stamina and focus.\n"
-            "- **Printable Analytical Dossier:** Generates comprehensive child developmental portfolios.\n\n"
-            "**How to use it:**\n"
-            "1. Switch tabs to explore each analytics pillar.\n"
-            "2. Click **Generate Dossier** to print official reports.\n"
-            "3. Use the AI Assistant to query student performance profiles."
+            "- **Interactive Monthly Calendar:** Color-coded view of class days (Monday–Thursday) and No Class/Holidays (Fridays are regular no-class days).\n"
+            "- **Daily Attendance Register Modal:** Click any date to mark pupils Present, Late, or Absent by Morning/Afternoon shift.\n"
+            "- **Declare No Class Day:** Mark typhoons/holidays and notify parents automatically.\n"
+            "- **Printable Official Registers:** One-click Daily, Weekly, and Monthly BMV3 Attendance Reports.\n\n"
+            "**What you should do here:**\n"
+            "1. Click today's date on the calendar to open the pupil register.\n"
+            "2. Mark each child's status (or use **Mark All Present**) and click **Save Attendance**.\n"
+            "3. Use the **Print Daily / Weekly / Monthly Report** buttons whenever you need signed center copies."
         )
 
-    # 4. ECCD Booklet & Milestones
-    if 'milestone' in p or 'eccd' in p or any(w in q_low for w in ['eccd', 'domain', 'checklist', 'booklet', 'assessment', 'gross motor', 'cognitive']):
+    # 3. DAILY LEARNING ACTIVITIES
+    if feature == 'activities':
+        if is_parent:
+            if is_tl:
+                return (
+                    "### 🎨 Gabay sa Daily Learning Activities (Para sa Magulang)\n\n"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Mga Gawain sa Silid-Aralan:** Makikita ang mga aktibidad ng iyong anak sa daycare (hal. pagguhit, pagbilang, pagkanta, at laro).\n"
+                    "- **Completion Status:** Makikita kung natapos ng iyong anak ang bawat gawain at ang puna ng guro.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Tingnan ang listahan ng mga aktibidad sa araw o linggong ito.\n"
+                    "2. Gamitin ang mga paksa rito bilang gabay para makapag-ensayo at makipaglaro rin sa bahay kasama ang iyong anak!"
+                )
+            return (
+                "### 🎨 Daily Learning Activities Guide (Parent Portal)\n\n"
+                "**What this feature has:**\n"
+                "- **Classroom Activity Feed:** Shows the daily lessons, arts & crafts, songs, and readiness tasks done at BMV3.\n"
+                "- **Completion Tracker:** Displays whether your child completed each task along with teacher notes.\n\n"
+                "**What you should do here:**\n"
+                "1. Review today's or past dates' activities to see what your child learned in class.\n"
+                "2. Praise completed tasks and practice similar fun games (coloring, counting, storytelling) at home!"
+            )
+        if is_tl:
+            return (
+                "### 🎨 Gabay sa Daily Learning Activities (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Add New Activity:** Paggawa ng bagong gawain o aralin para sa napiling petsa.\n"
+                "- **Activities Checklist Log:** Mabilisang pag-check ng bawat batang nakatapos ng gawain (may Shift filter para sa Morning AM at Afternoon PM).\n"
+                "- **Completion Rate & History:** Ipinapakita ang porsyento ng mga nakatapos at may **Print Weekly Report** button.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Piliin ang petsa sa itaas o i-click ang **Add Activity** para maglagay ng bagong aralin ngayong araw.\n"
+                "2. Gamitin ang **All Shifts / Morning / Afternoon** filter at lagyan ng tsek (✓) ang kahon ng bawat batang nakatapos.\n"
+                "3. Maglagay ng maikling observation notes kung kinakailangan at i-click ang **Save / Print Weekly Report**."
+            )
+        return (
+            "### 🎨 Daily Learning Activities Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Activity Creator:** Add daily learning tasks, arts, counting games, or readiness workshops for any class date.\n"
+            "- **Interactive Student Checklist Log:** One-click checkboxes to mark which pupils finished each task, filterable by **All Shifts**, **Morning (AM)**, or **Afternoon (PM)**.\n"
+            "- **Completion Analytics & Weekly Print:** Tracks daily completion percentages and exports a **Weekly Learning Activity Report**.\n\n"
+            "**What you should do here:**\n"
+            "1. Pick a date at the top (or click **+ Add Activity** to create a new classroom task).\n"
+            "2. Filter by shift if needed, then click the green checkboxes next to each pupil who completed the activity.\n"
+            "3. Add brief engagement remarks and click **Print Weekly Report** whenever you need a printed summary."
+        )
+
+    # 4. ECCD BOOKLET & MILESTONES
+    if feature == 'eccd':
         if is_parent:
             if is_tl:
                 return (
                     "### 📖 Gabay sa ECCD Booklet (Para sa Magulang)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **7 Developmental Domains:** Gross Motor, Fine Motor, Self-Help, Receptive Language, Expressive Language, Cognitive, at Social-Emotional.\n"
-                    "- **1st Assessment Checklist:** Dito maaaring makita at masagutan ng magulang ang baseline assessment ng kanilang anak.\n"
-                    "- Ang 2nd at 3rd assessment ay nakalaan para sa propesyonal na obserbasyon ng daycare teacher.\n\n"
-                    "**Paano gamitin:**\n"
-                    "1. Basahin ang mga checklist items para sa 1st assessment.\n"
-                    "2. Piliin kung kaya na o sinisimulan pa lang gawin ng bata sa bahay."
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Cover & Profile:** Impormasyon ng bata at ng pamilya.\n"
+                    "- **M-CHAT-R (p.22), Health & Growth, at Intake & Consent:** Mga pormularyong sinasagutan ng magulang para sa kalusugan at paglaki ng bata.\n"
+                    "- **7 Developmental Domains & Summary (p.18–20):** Makikita ang resulta ng 1st, 2nd, at 3rd evaluation ng iyong anak at maaaring i-print ang **Official ECCD Report Card**.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Piliin ang pangalan ng iyong anak sa itaas at buksan ang bawat tab (Cover, M-CHAT-R, Health, Intake & Consent).\n"
+                    "2. Suriin o kumpletuhin ang mga detalye ng pamilya at i-click ang **Save All Booklet Answers**.\n"
+                    "3. Pumunta sa **Summary Table & Graphs** upang makita ang marka ng iyong anak at i-click ang **Print Complete Booklet & Scores**."
                 )
             return (
-                "### 📖 Parent ECCD Booklet Guide\n\n"
+                "### 📖 ECCD Booklet Guide (Parent Portal)\n\n"
                 "**What this feature has:**\n"
-                "- **Philippine ECCD 7 Domains:** Gross Motor, Fine Motor, Self-Help, Receptive & Expressive Language, Cognitive, Social-Emotional.\n"
-                "- **1st Assessment Viewing & Responses:** Parents review and submit baseline developmental milestones for their child.\n"
-                "- 2nd and 3rd assessments are evaluated by the teacher during center activities.\n\n"
-                "**How to use it:**\n"
-                "1. Review the 1st assessment milestone checklist.\n"
-                "2. Monitor your child's standard score development."
+                "- **Sociodemographic Profile, M-CHAT-R (p.22), Health & Growth, and Intake & Consent:** Official parent-answered child profile and health records.\n"
+                "- **109-Item 7-Domain Milestones:** View your child's progress across Gross Motor, Fine Motor, Self-Help, Language, Cognitive, and Social-Emotional skills.\n"
+                "- **Summary Table (p.18) & Visual Graphs (p.19–20):** View 1st, 2nd, and 3rd evaluation scores and print the **Official 3-Page ECCD Report Card**.\n\n"
+                "**What you should do here:**\n"
+                "1. Select your child at the top and review the **Cover, M-CHAT-R, Health, and Intake/Consent** tabs.\n"
+                "2. Update any family or health info if needed and click **Save All Booklet Answers**.\n"
+                "3. Open the **Summary & Graphs** tab to track progress and click **Print Complete Booklet & Scores** for a clean report card copy."
             )
-        else:
-            if is_tl:
-                return (
-                    "### 📖 Gabay sa ECCD Booklet & Milestones (Para sa Guro)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **7-Domain Checklist Scoring:** 0 = Not yet, 1 = Developing, 2 = Mastered.\n"
-                    "- **Assessment Periods:** 1st Period (Baseline), 2nd Period (Mid-Year), 3rd Period (Year-End Final).\n"
-                    "- **Awtomatikong Standard Score & Interpretation:** School Ready (≥80), Developing (65–79), Needs Support (<65).\n"
-                    "- **M-CHAT-R & Socio-Demographics:** Pagsusuri sa autism indicators at impormasyon ng pamilya.\n\n"
-                    "**Paano gamitin:**\n"
-                    "1. I-click ang **Open Booklet** sa tapat ng pangalan ng mag-aaral.\n"
-                    "2. Piliin ang assessment period at i-save ang mga puntos."
-                )
+        if is_tl:
             return (
-                "### 📖 ECCD Checklist & Scoring Suite Guide (Teacher Portal)\n\n"
-                "**What this feature has:**\n"
-                "- **7 Developmental Domains Checklist:** Scored with 0 (Not yet), 1 (Developing), 2 (Mastered).\n"
-                "- **Period Tracking:** 1st Period (Baseline), 2nd Period (Mid-Year), 3rd Period (Year-End).\n"
-                "- **Raw Score to Scaled & Standard Scores:** Automatic developmental interpretation (School Ready, Developing, Needs Support).\n"
-                "- **M-CHAT-R & Clinical Notes:** Early detection screening and pedagogical recommendations.\n\n"
-                "**How to use it:**\n"
-                "1. Click **Open Booklet** next to any child's name in the cohort table.\n"
-                "2. Fill in the domain milestone observations and click Save."
+                "### 📖 Gabay sa ECCD Booklet & Milestones (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Class Overview:** Listahan ng lahat ng mag-aaral na may **Open Booklet** button.\n"
+                "- **109 Milestones Checklist (7 Domains):** Pagsusuri sa 1st (Baseline), 2nd (Midyear), at 3rd (Year-End) evaluations.\n"
+                "- **Summary Table (p.18) & Auto-Plotted Graphs (p.19–20):** Awtomatikong Raw-to-Scaled at Standard Score conversion + visual profile curves.\n"
+                "- **Examiner's Notes (p.17), M-CHAT-R (p.22), Health & Growth Chart, at Intake/Consent:** Kumpletong digital DepEd Child's Record 2.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. I-click ang **Open Booklet** sa tapat ng pangalan ng mag-aaral.\n"
+                "2. Pumunta sa **109 Milestones Checklist** upang i-check ang mga kakayahang nagagawa na ng bata, at i-update ang **Examiner's Notes (p.17)**.\n"
+                "3. Kung may kailangang itama sa sagot ng magulang, i-click ang **Edit Answers** → **Save Changes**.\n"
+                "4. I-click ang **Print Booklet** upang mag-print ng kumpletong 3-page Official ECCD Report Card."
             )
+        return (
+            "### 📖 ECCD Booklet & Milestones Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Complete Digital Child's Record 2:** Includes Cover & Profile, 109-Item 7-Domain Checklist, Summary Table (p.18), Auto-Plotted Graphs (p.19–20), Examiner's Notes (p.17), M-CHAT-R (p.22), Weight Growth Chart & Physician/Eye Records, and Intake/Consent/Behavior logs.\n"
+            "- **Official 3-Page Report Card Print:** Combines all scores, examiner notes, and parent forms into a clean printable booklet.\n\n"
+            "**What you should do here:**\n"
+            "1. Click **Open Booklet** next to any student from the Overview table.\n"
+            "2. Use **109 Milestones Checklist** to record 1st, 2nd, and 3rd assessment observations — Pages 18, 19, and 20 update automatically.\n"
+            "3. Review or update **Examiner's Notes (p.17)**, or click **Edit Answers** to help correct parent-submitted forms, then click **Save Changes**.\n"
+            "4. Click **Print Booklet** to print the official 3-page ECCD Report Card."
+        )
 
-    # 5. Nutrition & Feeding Management
-    if 'nutrition' in p or any(w in q_low for w in ['nutrition', 'feeding', 'meal', 'snack', 'bmi', 'allergy']):
+    # 5. ANALYTICS & AI INSIGHTS
+    if feature == 'analytics':
+        if is_tl:
+            return (
+                "### 📊 Gabay sa Analytics & AI Insights (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Development Readiness Index (DRI 100%):** Pinagsamang grado mula Attendance (25%), Nutrition (25%), Learning/ECCD (30%), at Social/Behavior (20%).\n"
+                "- **AI Risk Engine & Watchlist:** Agad na tinutukoy ang mga batang High Risk (<50%), Moderate (50–80%), at School Ready (81–100%).\n"
+                "- **Health, ECCD 7-Domain, at Intervention Tabs:** Visual charts ng pagkain, BMI, ECCD progression, at inirerekomendang aksyon.\n"
+                "- **Generate 2-Page Dossier:** Nagpi-print ng hiwalay na **Page 1: For Parents** at **Page 2: For Teacher**.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Gamitin ang School Year at Shift filters sa itaas upang suriin ang Morning vs Afternoon performance.\n"
+                "2. Buksan ang **AI Risk Engine** at **Intervention Engine** tabs upang makita kung sinong bata ang nangangailangan ng dagdag na gabay.\n"
+                "3. I-click ang **Generate Dossier** (o **Dossier** sa tapat ng bata) upang mag-print ng 2-page Parent & Teacher copy."
+            )
+        return (
+            "### 📊 Analytics & AI Insights Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **100% Weighted Readiness (DRI) Dashboard:** Combines Attendance (25%), Nutrition (25%), Learning/ECCD (30%), and Social/Behavior (20%).\n"
+            "- **Early-Warning Watchlist & Intervention Engine:** Flags pupils who need extra support and suggests tailored teacher/parent actions.\n"
+            "- **2-Page Printable Dossier:** Generates a clean **Page 1 (For Parents)** and **Page 2 (For Teacher)** report for any student or the whole class.\n\n"
+            "**What you should do here:**\n"
+            "1. Filter by **School Year** or **Morning/Afternoon Shift** at the top.\n"
+            "2. Switch across the 7 analytics tabs (Overview, Risk Engine, Readiness, Health, ECCD Progress, Interventions, Ask AI).\n"
+            "3. Click **Generate Dossier** to print the 2-page Parent & Teacher readiness dossier."
+        )
+
+    # 6. NUTRITION & FEEDING
+    if feature == 'nutrition':
         if is_parent:
             if is_tl:
                 return (
                     "### 🍲 Gabay sa Nutrition & Feeding (Para sa Magulang)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **Araw-araw na Feeding Logs:** Makikita kung anong merienda ang inihain sa daycare at kung naubos ba ito ng iyong anak.\n"
-                    "- **Allergy Alert Watch:** Nakatala ang mga pagkaing bawal sa iyong anak upang maiwasan sa feeding program.\n"
-                    "- **BMI Records:** Pagsubaybay sa timbang at tangkad."
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Daily Feeding Logs:** Makikita ang meriendang inihain sa daycare at kung Naubos (Finished), May Natira (Some Left), o Hindi Kinain (Not Eaten).\n"
+                    "- **BMI & Growth Status:** Buwanang sukat ng timbang, tangkad, at nutritional status (Normal / Underweight).\n"
+                    "- **Allergy Safety Watch:** Nakatala ang mga pagkaing bawal sa iyong anak.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Subaybayan kung aling pagkain ang nagugustuhan o tinatanggihan ng iyong anak.\n"
+                    "2. Tingnan ang BMI records buwan-buwan at ipaalam agad sa guro kung may bagong food allergy."
                 )
             return (
-                "### 🍲 Parent Nutrition & Feeding Guide\n\n"
+                "### 🍲 Nutrition & Feeding Guide (Parent Portal)\n\n"
                 "**What this feature has:**\n"
-                "- **Daily Feeding Logs:** Real-time visibility into what daycare snack was served and whether your child finished it.\n"
-                "- **Allergy Safety Registry:** Displays registered dietary allergies ensuring safe supplementary food preparation.\n"
-                "- **Child Growth & BMI Records:** Tracks height, weight, and nutritional status over time."
+                "- **Daily Feeding History:** Shows what warm snack/meal was served and whether your child finished it.\n"
+                "- **BMI & Growth Measurements:** Monthly weight, height, and nutritional status tracking.\n"
+                "- **Food Allergy Registry:** Displays your child's recorded allergies so staff prepare safe meals.\n\n"
+                "**What you should do here:**\n"
+                "1. Check daily meal logs to see which healthy foods your child enjoys or leaves behind.\n"
+                "2. Monitor monthly BMI growth and notify the teacher if any new food allergies appear."
             )
-        else:
+        if is_tl:
+            return (
+                "### 🍲 Gabay sa Nutrition & Supplementary Feeding (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Daily Feeding Tracker:** Pagtatala ng menu at kung Finished, Some Left, o Not Eaten ang bawat mag-aaral.\n"
+                "- **Allergy Alert Badges:** Agad na makikita kung sinong bata ang may allergy sa itlog, mani, gatas, o seafood.\n"
+                "- **Monthly BMI Entry & Reports:** Pag-encode ng timbang/tangkad at pag-print ng Daily, Weekly, Monthly Feeding at BMI Reports.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Piliin ang petsa at ilagay ang menu ng araw, saka markahan ang intake status ng bawat bata at i-save.\n"
+                "2. Sa **BMI** tab, i-update ang buwanang timbang (kg) at tangkad (cm) ng mga mag-aaral.\n"
+                "3. Gamitin ang mga **Print Report** buttons para sa ulat sa Barangay Nutrition Scholar (BNS)."
+            )
+        return (
+            "### 🍲 Nutrition & Supplementary Feeding Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Daily Meal Intake Logger:** Record the day's menu and mark each pupil as **Finished**, **Some Left**, or **Not Eaten**.\n"
+            "- **Allergy Safety Flags:** Highlights pupils with registered allergies before meals are distributed.\n"
+            "- **Monthly BMI Tracker & Printable Reports:** Log weight/height measurements and print Daily, Weekly, Monthly Feeding & BMI Masterlists.\n\n"
+            "**What you should do here:**\n"
+            "1. Select today's date, enter the menu served, log each child's meal intake, and click **Save**.\n"
+            "2. Switch to the **BMI** section monthly to record updated weight and height.\n"
+            "3. Click the **Print Report** buttons to generate official feeding and BMI reports."
+        )
+
+    # 7. CHILDREN / PUPILS DIRECTORY
+    if feature == 'children':
+        if is_parent:
             if is_tl:
                 return (
-                    "### 🍲 Gabay sa Nutrition & Feeding Program (Para sa Guro)\n\n"
-                    "**Ano ang mayroon sa feature na ito:**\n"
-                    "- **Supplementary Feeding Logger:** I-record ang merienda ng Morning at Afternoon shifts (Finished, Some Left, Not Eaten).\n"
-                    "- **Food Acceptance vs Rejection:** Tukuyin kung aling pagkain ang madalas iwanan upang maibagay ang menu.\n"
-                    "- **Registered Allergy Alerts:** Makikita ang mga allergy ng bata tulad ng itlog, gatas, o mani.\n"
-                    "- **BMI Growth Tracking:** Normal, Underweight, o Overweight."
+                    "### 👧 Gabay sa My Child Profile (Para sa Magulang)\n\n"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Impormasyon ng Iyong Anak:** Buong pangalan, edad, kaarawan, shift (Morning/Afternoon), tirahan, at contact details.\n"
+                    "- **Allergies & Health Info:** Listahan ng food allergies at kondisyon sa kalusugan.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Siguraduhing tama ang lahat ng impormasyon (lalo na ang cellphone number, tirahan, at allergies).\n"
+                    "2. I-click ang **Edit / Update Profile** kung may kailangang baguhin o idagdag at i-save."
                 )
             return (
-                "### 🍲 Supplementary Nutrition & Feeding Guide (Teacher Portal)\n\n"
+                "### 👧 My Child Profile Guide (Parent Portal)\n\n"
                 "**What this feature has:**\n"
-                "- **Feeding Intake Logger:** Records daily morning and afternoon snack portions (Finished, Some Left, Not Eaten).\n"
-                "- **Dietary Rejection Analysis:** Highlights meals with high refusal rates to help optimize nutritious daycare menus.\n"
-                "- **Allergy Safety Alerts:** Flags children with documented food allergies before meal distribution.\n"
-                "- **BMI Health Index:** Calculates nutritional status across underweight, normal, and overweight categories."
+                "- **Complete Child Card:** Displays your child's name, age, birthday, Morning/Afternoon shift, address, and emergency contacts.\n"
+                "- **Health & Allergy Details:** Lists registered allergies and health notes visible to teachers.\n\n"
+                "**What you should do here:**\n"
+                "1. Review your child's profile to confirm contact numbers, guardian info, and allergies are up to date.\n"
+                "2. Click **Edit Profile** whenever you need to update a phone number, address, or allergy note."
             )
+        if is_tl:
+            return (
+                "### 👨‍👩‍👧‍👦 Gabay sa Enrolled Pupils Masterlist (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Masterlist ng mga Mag-aaral:** Lahat ng naka-enroll sa Morning at Afternoon shift, kasama ang search bar at filter.\n"
+                "- **Enrollment & Parent Account Generator:** Pag-approve ng bagong enrollment, pag-edit ng profile, at pag-generate ng login ng magulang.\n"
+                "- **Print Official Masterlist:** Malinis na listahan ng buong klase para sa Barangay Market View 3.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Gamitin ang search bar o shift filter upang hanapin ang sinumang mag-aaral.\n"
+                "2. I-click ang **View / Edit** upang ayusin ang detalye ng bata, o **Generate Parent Account** kung wala pang login ang magulang.\n"
+                "3. I-click ang **Print Masterlist** para mag-print ng opisyal na roster ng klase."
+            )
+        return (
+            "### 👨‍👩‍👧‍👦 Enrolled Pupils Masterlist Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Complete Pupil Directory:** Searchable list of all Morning and Afternoon shift pupils with enrollment status.\n"
+            "- **Enrollment Approval & Parent Login Generator:** Approve new applicants, update child profiles, withdraw/re-enroll pupils, and generate parent accounts.\n"
+            "- **Printable Official Roster:** One-click official BMV3 Enrolled Pupil Masterlist.\n\n"
+            "**What you should do here:**\n"
+            "1. Use the search bar or shift tabs to find any student quickly.\n"
+            "2. Click a child's action buttons to edit details, approve enrollment, or generate parent credentials.\n"
+            "3. Click **Print Masterlist** to export the official class roster."
+        )
+
+    # 8. PARENT-TEACHER ENGAGEMENT / CHAT
+    if feature == 'engagement':
+        if is_parent:
+            if is_tl:
+                return (
+                    "### 💬 Gabay sa Teacher Messages & Digests (Para sa Magulang)\n\n"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Live Parent-Teacher Chat:** Direktang pakikipag-usap sa guro ng iyong anak tungkol sa pagpasok, pagkain, o mga aralin.\n"
+                    "- **Weekly Performance Digests:** Lingguhang ulat at abiso mula sa guro.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Basahin ang mga bagong mensahe o lingguhang ulat mula kay Teacher.\n"
+                    "2. Mag-type ng iyong tanong o abiso (hal. kung may lagnat ang bata o may ibang susundo) sa kahon sa ibaba at i-click ang **Send**."
+                )
+            return (
+                "### 💬 Teacher Messages & Digests Guide (Parent Portal)\n\n"
+                "**What this feature has:**\n"
+                "- **Direct Teacher Chat:** Message your child's teacher anytime about absences, health notes, or daily progress.\n"
+                "- **Weekly Performance Digests:** Read regular updates and advisories sent by the center.\n\n"
+                "**What you should do here:**\n"
+                "1. Check your inbox for weekly progress digests or reminders from the teacher.\n"
+                "2. Type your message in the chat box (e.g., excuse notes or pickup updates) and press **Send**."
+            )
+        if is_tl:
+            return (
+                "### 💬 Gabay sa Parent Notification & Engagement (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Live Parent Chat Threads:** Direktang pakikipag-usap sa magulang ng bawat mag-aaral.\n"
+                "- **Weekly Performance Digests & Advisories:** Pagpapadala ng ulat sa attendance, feeding, at ECCD progress.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Piliin ang pangalan ng mag-aaral/magulang sa listahan sa kaliwa.\n"
+                "2. Mag-type ng mensahe o gumamit ng mabilisang progress digest template at i-click ang **Send**."
+            )
+        return (
+            "### 💬 Parent Notification & Engagement Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Direct Parent Messaging:** One-on-one chat threads organized by pupil so you can coordinate quickly with families.\n"
+            "- **Weekly Performance Digests:** Send concise progress reports covering attendance, meals, and ECCD growth.\n\n"
+            "**What you should do here:**\n"
+            "1. Select a pupil/parent thread from the contact list.\n"
+            "2. Reply to parent inquiries or click **Send Digest / Report** to share weekly updates directly to their portal."
+        )
+
+    # 9. STUDENT HOUSE MAP / ROUTE TO CENTER
+    if feature == 'map':
+        if is_parent:
+            if is_tl:
+                return (
+                    "### 🗺️ Gabay sa Student House Map & Route (Para sa Magulang)\n\n"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Live Map & Ruta:** Ipinapakita ang eksaktong lokasyon ng inyong bahay patungo sa **BMV3 Child Development Center** sa Barangay Market View 3, Lucena City.\n"
+                    "- **Pin Home Location:** Pagtatala ng eksaktong pin ng tahanan para sa kaligtasan at emergency response.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Tingnan ang distansya at ruta mula sa inyong bahay papunta sa daycare center.\n"
+                    "2. Kung hindi pa nakatakda o kailangang ayusin ang lokasyon ng bahay, i-update ang Home Pin sa **Settings** o i-click ang mapa at i-save."
+                )
+            return (
+                "### 🗺️ Student House Map & Route Guide (Parent Portal)\n\n"
+                "**What this feature has:**\n"
+                "- **Interactive Route Map:** Shows the live walking/driving route and distance from your home to **BMV3 Child Development Center** in Brgy. Market View 3, Lucena City.\n"
+                "- **Emergency Location Pin:** Helps teachers locate family homes quickly during home visits or emergencies.\n\n"
+                "**What you should do here:**\n"
+                "1. View your pinned home location and estimated travel route to the center.\n"
+                "2. Verify your home pin is accurate (you can adjust it anytime in **Settings** if your family moves)."
+            )
+        if is_tl:
+            return (
+                "### 🗺️ Gabay sa Student House Map (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Interactive Barangay Map:** Makikita ang mga pin ng bahay ng lahat ng naka-enroll na bata sa Barangay Market View 3, Lucena City.\n"
+                "- **Student Search & Distance Info:** Agad na mahahanap ang tirahan at ruta ng bawat bata para sa home visit o emergency.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. I-click ang kahit anong pin sa mapa (o pumili ng bata sa listahan) upang makita ang tirahan, magulang, at contact number.\n"
+                "2. Gamitin ang ruta kapag magsasagawa ng home visit para sa mga batang madalas lumiban."
+            )
+        return (
+            "### 🗺️ Student House Map Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Interactive Pupil Home Map:** Displays pinned home locations of enrolled pupils around **Barangay Market View 3, Lucena City**.\n"
+            "- **Quick Info & Routing:** Shows parent contact info, address, and distance from the center for home visits and emergencies.\n\n"
+            "**What you should do here:**\n"
+            "1. Click any map marker (or select a pupil from the sidebar list) to view their address and guardian phone number.\n"
+            "2. Use the map to plan home visits for at-risk or frequently absent pupils."
+        )
+
+    # 10. ANNOUNCEMENTS
+    if feature == 'announcements':
+        if is_tl:
+            return (
+                "### 📢 Gabay sa Announcements & Program Highlights (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Center Announcements:** Pagpo-post ng mahahalagang anunsyo (pulong ng magulang, feeding schedules, holidays, at graduation).\n"
+                "- **Program Highlights:** Pagbabahagi ng mga larawan at kuwento ng matagumpay na aktibidad ng daycare sa public home page.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. I-click ang **New Announcement** upang mag-post ng bagong paalala — lalabas agad ito sa Parent Portal at sa notification bell.\n"
+                "2. I-mark bilang **Important / Featured** ang mga apurahang abiso upang nasa itaas agad makita ng mga magulang."
+            )
+        return (
+            "### 📢 Announcements & Highlights Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Official Announcements Publisher:** Post parent meetings, vaccination/deworming drives, nutrition schedules, and holiday notices.\n"
+            "- **Program Highlights Manager:** Publish center milestones and event highlights to the public Home page.\n\n"
+            "**What you should do here:**\n"
+            "1. Click **Create Announcement**, enter a clear title and message, and publish — parents receive it immediately.\n"
+            "2. Mark urgent notices as **Important** so they stay pinned at the top of the portal."
+        )
+
+    # 11. TEXTBLAST BROADCAST
+    if feature == 'textblast':
+        if is_tl:
+            return (
+                "### 📨 Gabay sa Textblast Broadcast (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Mass Parent Broadcast:** Isang pindutan lang upang makapagpadala ng abiso sa lahat ng magulang (o sa Morning / Afternoon shift lamang).\n"
+                "- **Broadcast History Log:** Talaan ng lahat ng naipadalang mensahe at oras ng pagpapadala.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Piliin kung sinong tatanggap (**All Parents**, **Morning Shift**, o **Afternoon Shift**).\n"
+                "2. Isulat ang malinaw na abiso (hal. class suspension o PTA meeting) at i-click ang **Send Broadcast**.\n"
+                "3. Suriin ang history table sa ibaba upang makumpirmang naipadala nang maayos."
+            )
+        return (
+            "### 📨 Textblast Broadcast Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **One-Click Mass Messaging:** Send instant center-wide alerts to **All Parents**, **Morning Shift**, or **Afternoon Shift**.\n"
+            "- **Delivery History Log:** Keeps a permanent record of every broadcast sent with date and recipient count.\n\n"
+            "**What you should do here:**\n"
+            "1. Choose your target audience (All Parents, Morning, or Afternoon shift).\n"
+            "2. Type your announcement (e.g., typhoon suspension, feeding notice, or PTA meeting) and click **Send Broadcast**.\n"
+            "3. Check the Broadcast History table below to verify delivery."
+        )
+
+    # 12. SETTINGS
+    if feature == 'settings':
+        if is_parent:
+            if is_tl:
+                return (
+                    "### ⚙️ Gabay sa Account Settings (Para sa Magulang)\n\n"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Profile & Home Address Pin:** Pag-update ng pangalan, email, larawan, at eksaktong lokasyon ng bahay sa mapa.\n"
+                    "- **Password & Security:** Pagpapalit ng username o password para manatiling ligtas ang iyong account.\n"
+                    "- **Theme / Dark Mode:** Paglipat sa maliwanag o madilim na kulay ng screen.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. I-update ang iyong email, contact details, o home map pin kung kinakailangan.\n"
+                    "2. I-click ang **Save Changes** bago umalis sa page."
+                )
+            return (
+                "### ⚙️ Account Settings Guide (Parent Portal)\n\n"
+                "**What this feature has:**\n"
+                "- **Guardian Profile & Home Pin:** Update your display name, email, profile photo, and exact home map location.\n"
+                "- **Password & Account Security:** Change your username or password securely.\n"
+                "- **Display Preferences:** Toggle Light/Dark mode for comfortable viewing.\n\n"
+                "**What you should do here:**\n"
+                "1. Verify your email and home address pin are up to date.\n"
+                "2. Make any desired profile or security changes and click **Save**."
+            )
+        if is_tl:
+            return (
+                "### ⚙️ Gabay sa Center & Account Settings (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **School Year Management:** Paglipat o pagtakda ng aktibong School Year (kasalukuyan: SY 2026–2027).\n"
+                "- **Center Schedule & Shift Settings:** Oras ng Morning at Afternoon shifts at impormasyon ng BMV3 Center.\n"
+                "- **Teacher Profile & Security:** Pagpapalit ng password, profile photo, at Dark Mode.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Suriin na ang tamang **Active School Year** at oras ng klase ang nakatakda.\n"
+                "2. I-click ang **Save Settings** pagkatapos ng anumang pagbabago."
+            )
+        return (
+            "### ⚙️ Center & Account Settings Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **School Year Controls:** Manage and switch the active School Year (currently SY 2026–2027).\n"
+            "- **Center Configuration:** Configure shift hours, enrollment notice, and daycare details.\n"
+            "- **Account Security & Appearance:** Update teacher profile, password, and Light/Dark theme.\n\n"
+            "**What you should do here:**\n"
+            "1. Confirm the active School Year and center schedule are accurate.\n"
+            "2. Click **Save** after making any account or center configuration updates."
+        )
+
+    # 13. DASHBOARD
+    if feature == 'dashboard':
+        if is_parent:
+            if is_tl:
+                return (
+                    "### 🏠 Gabay sa Parent Dashboard (Para sa Magulang)\n\n"
+                    "**Ano ang mayroon sa page na ito:**\n"
+                    "- **Buod ng Iyong Anak Ngayong Araw:** Makikita agad ang Drop-Off/Pick-Up status, attendance rate, merienda, at mga gawain ngayong araw.\n"
+                    "- **Mabilisang Pindutan (Quick Access):** Agarang pagbukas ng QR Gate Pass, ECCD Booklet, at Enrollment form kung may isa pang anak na ie-enroll.\n\n"
+                    "**Ano ang dapat mong gawin dito:**\n"
+                    "1. Tingnan ang daily summary card sa itaas upang makumpirmang nakapasok at nakakain nang maayos ang iyong anak.\n"
+                    "2. Gamitin ang menu sa kaliwa upang tingnan ang buong Attendance, ECCD Booklet, o mag-message sa guro."
+                )
+            return (
+                "### 🏠 Parent Dashboard Guide (Parent Portal)\n\n"
+                "**What this feature has:**\n"
+                "- **Today's Child Snapshot:** Instant overview of today's Drop-Off/Pick-Up status, attendance rate, feeding status, and learning activities.\n"
+                "- **Quick Actions:** Fast access to your child's profile, daily checklist, and enrollment for additional siblings.\n\n"
+                "**What you should do here:**\n"
+                "1. Check today's overview cards to confirm your child's arrival, snack intake, and completed classroom tasks.\n"
+                "2. Use the left sidebar to open **Drop-Off/Pick-Up**, **Attendance**, **ECCD Booklet**, or **Teacher Chat**."
+            )
+        if is_tl:
+            return (
+                "### 🏠 Gabay sa Teacher Dashboard (Para sa Guro)\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Live Center KPIs:** Bilang ng naka-enroll na bata (Morning at Afternoon), attendance ngayong araw, feeding rate, at ECCD completion.\n"
+                "- **Quick Shortcuts & Alerts:** Mabilisang pagpunta sa Attendance, QR Gate, ECCD Booklet, at mga bagong abiso mula sa magulang.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Suriin ang mga numero ngayong araw upang makita ang pangkalahatang kalagayan ng center.\n"
+                "2. I-click ang anumang feature sa kaliwang menu (tulad ng **Analytics & AI Insights**, **Attendance & Gate**, o **ECCD, Tasks & Meals**) upang simulan ang gawain."
+            )
+        return (
+            "### 🏠 Teacher Dashboard Guide (Teacher Portal)\n\n"
+            "**What this feature has:**\n"
+            "- **Live Daycare Command Center:** Real-time counts of enrolled pupils (Morning & Afternoon), daily attendance, feeding completion, and ECCD readiness.\n"
+            "- **Quick Navigation & Live Notifications:** Instant access to daily operations and parent alerts.\n\n"
+            "**What you should do here:**\n"
+            "1. Review today's summary cards for a quick pulse of both shifts.\n"
+            "2. Use the sidebar menu to open **Attendance & Gate**, **ECCD, Tasks & Meals**, **Analytics & AI Insights**, or **Pupils & Engagement**."
+        )
+
+    # 14. HOME PAGE
+    if feature == 'home':
+        if is_tl:
+            return (
+                "### 🏡 Gabay sa BMV3 Home Portal\n\n"
+                "**Ano ang mayroon sa page na ito:**\n"
+                "- **Mga Opisyal na Anunsyo & Program Highlights:** Pinakabagong balita, petsa ng mga aktibidad, at larawan ng mga programa ng BMV3 Child Development Center.\n"
+                "- **Enrollment Guide & Center Info:** Impormasyon kung paano mag-enroll at oras ng pasok.\n\n"
+                "**Ano ang dapat mong gawin dito:**\n"
+                "1. Basahin ang mga pinakabagong anunsyo at highlights ng daycare center.\n"
+                "2. I-click ang **Dashboard** sa menu upang buksan ang iyong personal na portal."
+            )
+        return (
+            "### 🏡 BMV3 Home Portal Guide\n\n"
+            "**What this feature has:**\n"
+            "- **Official Announcements & Program Highlights:** Latest news, upcoming center events, and photo highlights from BMV3 Child Development Center.\n"
+            "- **Center & Enrollment Information:** Class schedules (Monday–Thursday) and enrollment requirements.\n\n"
+            "**What you should do here:**\n"
+            "1. Browse the latest announcements and daycare highlights.\n"
+            "2. Click **Dashboard** in the navigation menu to access your full portal tools."
+        )
 
     # Default overview guide
     if is_tl:
         return (
             "### 🌟 Pangkalahatang Gabay sa BMV3 Child Care Management System\n\n"
-            "Maligayang pagdating sa BMV3 Child Care Portal. Ang sistemang ito ay may mga sumusunod na pangunahing feature:\n"
-            "- **Drop-Off & Pick-Up:** Mabilis at ligtas na QR gate pass scanning para sa hatid at sundo.\n"
-            "- **Attendance:** Kalendaryo ng pagdalo na may mabilisang register popup modal.\n"
-            "- **ECCD Booklet:** 7 developmental domains checklist para sa 1st, 2nd, at 3rd assessments.\n"
-            "- **Nutrition & Feeding:** Araw-araw na pagtatala ng pagkain at BMI.\n"
-            "- **Analytics & AI:** 100% weighted DRI at early-warning risk radar.\n\n"
-            "Mag-type lamang ng kahit anong katanungan tungkol sa mga mag-aaral o feature!"
+            "Maligayang pagdating sa BMV3 Portal! Narito ang mga pangunahing feature na maaari mong gamitin:\n"
+            "- **Drop-Off & Pick-Up:** Mabilis at ligtas na QR gate pass para sa hatid at sundo.\n"
+            "- **Attendance:** Kalendaryo ng pagpasok (Lunes–Huwebes; walang klase tuwing Biyernes).\n"
+            "- **ECCD Booklet:** 7-domain developmental checklist, graphs, at printable report card.\n"
+            "- **Daily Activities & Nutrition:** Araw-araw na gawain sa klase, feeding logs, at BMI.\n"
+            "- **Parent-Teacher Chat & House Map:** Direktang mensahe at mapa ng tirahan.\n\n"
+            "Buksan ang kahit anong page at itanong sa akin: *\"Paano gamitin ito?\"* para sa eksaktong gabay!"
         )
     return (
         "### 🌟 BMV3 Child Care Management System Overview\n\n"
-        "Welcome to the BMV3 Portal. Key integrated capabilities include:\n"
-        "- **Drop-Off & Pick-Up:** Rapid QR gate verification linked to attendance tracking.\n"
-        "- **Attendance Management:** Calendar navigation with single-click pupil register popups.\n"
-        "- **ECCD Booklet:** Comprehensive 7-domain checklist spanning 1st, 2nd, and 3rd assessments.\n"
-        "- **Nutrition & Meals:** Supplementary feeding intake and BMI health tracking.\n"
-        "- **Analytics Suite:** 100% weighted DRI formula and early-warning risk monitoring.\n\n"
-        "Feel free to ask any question about students, attendance rates, or system features!"
+        "Welcome to the BMV3 Portal! Key features available to you include:\n"
+        "- **Drop-Off & Pick-Up:** Secure QR gate pass scanning linked to attendance.\n"
+        "- **Attendance:** Calendar tracking (Monday–Thursday classes; no class on Fridays).\n"
+        "- **ECCD Booklet:** 7-domain checklist, visual score graphs, and official printable report card.\n"
+        "- **Daily Activities & Nutrition:** Classroom tasks, supplementary feeding logs, and BMI tracking.\n"
+        "- **Chat, Announcements & House Map:** Direct parent-teacher communication and Barangay Market View 3 map.\n\n"
+        "Open any page and ask me *\"How do I use this feature?\"* for an exact step-by-step guide!"
     )
 
 
@@ -1982,12 +2377,15 @@ def answer_ai_query(question, analytics_data, current_page="", is_parent=False):
     total = analytics_data.get('total_children', 0)
     sy_name = analytics_data.get('school_year', {}).get('name', '2026-2027')
 
-    # Check if the user is asking HOW TO USE the current feature, what tools are available, or how to download/use passes
+    # Check if the user is asking HOW TO USE the current feature, what to do on this page, or how to use passes
     is_feature_help = any(k in q_low for k in [
         'how to use', 'how do i use', 'how can i use', 'how does this work', 'how do we use',
-        'what can i do', 'what is this feature', 'instructions', 'explain this feature', 'feature guide',
+        'what can i do', 'what should i do', 'what do i do', 'what is this feature', 'what is this page',
+        'instructions', 'explain this feature', 'feature guide', 'guide me', 'help me use', 'how to log',
+        'how to create', 'how do i create', 'how do i chat', 'how do i declare',
         'download qr', 'qr pass', 'download my qr', 'offline pass', 'offline qr',
-        'paano gamitin', 'ano ang pwede', 'ano ang feature', 'paano ito gamitin', 'ano ito', 'gamitin ang feature', 'tulong'
+        'paano gamitin', 'ano ang pwede', 'ano gagawin', 'ano ang gagawin', 'ano ang feature',
+        'paano ito gamitin', 'paano to', 'paano ito', 'ano ito', 'gamitin ang feature', 'tulong'
     ])
     if is_feature_help:
         return get_feature_explanation(current_page, q, is_parent=is_parent)
